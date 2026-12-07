@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import File from 'vinyl';
-import { XMLSerializer } from '@xmldom/xmldom';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import SVGShape from '../../../lib/core/shape.js';
 
 const TEST_SPRITER = {
@@ -22,17 +22,325 @@ const TEST_FILE = new File({
   cwd: '/'
 });
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const ROOT_ATTRS = `xmlns="${SVG_NS}" xmlns:xlink="${XLINK_NS}" id="root" width="10" height="20" viewBox="0 0 10 20"`;
+
+// Several nested children, text and comment siblings; declarations on the root only
+const PLAIN_TREE = `<svg ${ROOT_ATTRS}><title>t</title><!-- c --><g id="g1"><path d="M0 0"/><g id="g2"><rect width="1" height="1"/>text</g></g><defs><linearGradient id="lg"/></defs><use xlink:href="#g1"/></svg>`;
+// A descendant redeclares the default SVG namespace
+const NESTED_XMLNS_TREE = `<svg ${ROOT_ATTRS}><g id="g1"><svg xmlns="${SVG_NS}" id="inner" width="5"><rect width="1" height="1"/></svg></g><path d="M0 0"/></svg>`;
+// A descendant redeclares the xlink namespace
+const NESTED_XLINK_TREE = `<svg ${ROOT_ATTRS}><g id="g1"><use xmlns:xlink="${XLINK_NS}" xlink:href="#g1"/></g><path d="M0 0"/></svg>`;
+
+const FALLBACK_TREES = [
+  ['a nested xmlns declaration', NESTED_XMLNS_TREE],
+  ['a nested xmlns:xlink declaration', NESTED_XLINK_TREE]
+];
+
+const createShape = (svg, spriterOverride = TEST_SPRITER) => new SVGShape(new File({
+  base: TEST_FILE.base,
+  path: TEST_FILE.path,
+  cwd: TEST_FILE.cwd,
+  contents: Buffer.from(svg)
+}), spriterOverride);
+
+const serialize = node => new XMLSerializer().serializeToString(node);
+
+const addAttr = node => {
+  node.setAttribute('data-added', 'yes');
+};
+
+// Mirrors the callback of lib/core/mode/symbol.js: renames the root in place and drops attributes
+const renameRootLikeSymbolMode = node => {
+  node.nodeName = 'symbol';
+  node.tagName = 'symbol';
+  node.localName = 'symbol';
+
+  for (const { name } of Object.values(node.attributes)) {
+    if (!['viewBox', 'preserveAspectRatio'].includes(name)) {
+      node.removeAttribute(name);
+    }
+  }
+
+  node.setAttribute('id', 'renamed');
+};
+
+const firstElementChild = node => {
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 1) {
+      return child;
+    }
+  }
+
+  return null;
+};
+
+const childrenOf = node => {
+  const children = [];
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    children.push(child);
+  }
+
+  return children;
+};
+
+const rootAttributes = node => Object.values(node.attributes).map(({ name, value }) => [name, value]);
+
 describe('testing getSVG()', () => {
-  it('should clone node if shape is not master', () => {
+  it.each([
+    ['no arguments', []],
+    ['inline false', [false]]
+  ])('should not clone anything and serialize the document element for %s', (name, args) => {
+    expect.hasAssertions();
+
+    const shape = createShape(PLAIN_TREE);
+    shape.master = false;
+    vi.spyOn(shape.dom.documentElement, 'cloneNode');
+
+    const result = shape.getSVG(...args);
+
+    expect(shape.dom.documentElement.cloneNode).not.toHaveBeenCalled();
+    expect(result).toBe(serialize(shape.dom.documentElement));
+  });
+
+  it('should not clone anything for a plain getSVG() on the default test shape', () => {
     expect.hasAssertions();
 
     const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
     shape.master = false;
     vi.spyOn(shape.dom.documentElement, 'cloneNode');
 
-    shape.getSVG();
+    expect(shape.getSVG()).toBe(serialize(shape.dom.documentElement));
+    expect(shape.dom.documentElement.cloneNode).not.toHaveBeenCalled();
+  });
+
+  it('should prepend doctype and xml declaration to the serialized document element', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(PLAIN_TREE, {
+      config: {
+        shape: { meta: {}, align: {} },
+        svg: { doctypeDeclaration: true, xmlDeclaration: true }
+      },
+      verbose: vi.fn()
+    });
+    shape.doctypeDeclaration = 'DOCTYPE|';
+    shape.xmlDeclaration = 'XML|';
+
+    expect(shape.getSVG()).toBe(`XML|DOCTYPE|${serialize(shape.dom.documentElement)}`);
+  });
+
+  it('should only shallow clone the root for getSVG(true) without transform', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(PLAIN_TREE);
+    const deepReference = createShape(PLAIN_TREE).getSVG(true, () => {});
+    vi.spyOn(shape.dom.documentElement, 'cloneNode');
+    vi.spyOn(shape, '_stripOwnNamespaceDeclarations');
+    vi.spyOn(shape, '_stripInlineNamespaceDeclarations');
+
+    const result = shape.getSVG(true);
+
+    expect(shape.dom.documentElement.cloneNode).toHaveBeenCalledWith(false);
+    expect(shape.dom.documentElement.cloneNode).not.toHaveBeenCalledWith(true);
+    // Only the root is stripped, and it is the clone that is stripped
+    expect(shape._stripInlineNamespaceDeclarations).not.toHaveBeenCalled();
+    expect(shape._stripOwnNamespaceDeclarations).toHaveBeenCalledTimes(1);
+
+    const stripped = shape._stripOwnNamespaceDeclarations.mock.calls[0][0];
+
+    expect(stripped).not.toBe(shape.dom.documentElement);
+    expect(stripped.hasAttribute('xmlns')).toBe(false);
+    expect(stripped.hasAttribute('xmlns:xlink')).toBe(false);
+    expect(result).toBe(deepReference);
+    // The original keeps the root declarations
+    expect(shape.dom.documentElement.getAttribute('xmlns')).toBe(SVG_NS);
+    expect(shape.dom.documentElement.getAttribute('xmlns:xlink')).toBe(XLINK_NS);
+  });
+
+  it('should hand a shallow root clone sharing the original children to a root-only transform', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(PLAIN_TREE);
+    const original = shape.dom.documentElement;
+    const firstChild = original.firstChild;
+    const lastChild = original.lastChild;
+    const transform = vi.fn();
+    vi.spyOn(original, 'cloneNode');
+
+    shape.getSVG(true, transform, true);
+
+    expect(transform).toHaveBeenCalledTimes(1);
+
+    const received = transform.mock.calls[0][0];
+
+    expect(received).not.toBe(original);
+    expect(received.firstChild).toBe(firstChild);
+    expect(received.lastChild).toBe(lastChild);
+    expect(original.cloneNode).not.toHaveBeenCalledWith(true);
+    expect(original.cloneNode).toHaveBeenCalledWith(false);
+  });
+
+  it.each([
+    ['inline true', true, undefined],
+    ['inline true and rootTransform false', true, false],
+    ['inline false', false, undefined],
+    ['inline false and rootTransform false', false, false]
+  ])('should hand a deep clone to the transform for %s', (name, inline, rootTransform) => {
+    expect.hasAssertions();
+
+    const shape = createShape(PLAIN_TREE);
+    const original = shape.dom.documentElement;
+    const originalFirstChild = original.firstChild;
+    const before = serialize(shape.dom);
+    const transform = vi.fn(node => {
+      // A descendant mutation must stay inside the clone
+      firstElementChild(node).setAttribute('data-mutated', 'yes');
+      node.setAttribute('data-root', 'yes');
+    });
+
+    const result = rootTransform === undefined ?
+      shape.getSVG(inline, transform) :
+      shape.getSVG(inline, transform, rootTransform);
+
+    const received = transform.mock.calls[0][0];
+
+    expect(received).not.toBe(original);
+    expect(received.firstChild).not.toBe(originalFirstChild);
+    expect(result).toContain('data-mutated="yes"');
+    expect(serialize(shape.dom)).toBe(before);
+    expect(original.hasAttribute('data-root')).toBe(false);
+    expect(originalFirstChild.parentNode).toBe(original);
+  });
+
+  it.each(FALLBACK_TREES)('should fall back to a deep clone for getSVG(true) with %s and leave shape.dom untouched', (name, tree) => {
+    expect.hasAssertions();
+
+    const shape = createShape(tree);
+    const before = serialize(shape.dom);
+    vi.spyOn(shape.dom.documentElement, 'cloneNode');
+    vi.spyOn(shape, '_stripInlineNamespaceDeclarations');
+
+    shape.getSVG(true);
+
+    const stripped = shape._stripInlineNamespaceDeclarations.mock.calls[0][0];
 
     expect(shape.dom.documentElement.cloneNode).toHaveBeenCalledWith(true);
+    expect(stripped).not.toBe(shape.dom.documentElement);
+    expect(stripped.hasAttribute('xmlns')).toBe(false);
+    expect(stripped.hasAttribute('xmlns:xlink')).toBe(false);
+    expect(serialize(shape.dom)).toBe(before);
+    expect(before.match(/xmlns/g).length).toBeGreaterThan(2);
+  });
+
+  it.each(FALLBACK_TREES)('should fall back to a deep clone for getSVG(true, fn, true) with %s and leave shape.dom untouched', (name, tree) => {
+    expect.hasAssertions();
+
+    const shape = createShape(tree);
+    const before = serialize(shape.dom);
+    const transform = vi.fn(addAttr);
+    vi.spyOn(shape.dom.documentElement, 'cloneNode');
+    vi.spyOn(shape, '_stripInlineNamespaceDeclarations');
+
+    const result = shape.getSVG(true, transform, true);
+
+    const stripped = shape._stripInlineNamespaceDeclarations.mock.calls[0][0];
+
+    expect(shape.dom.documentElement.cloneNode).toHaveBeenCalledWith(true);
+    expect(transform.mock.calls[0][0].firstChild).not.toBe(shape.dom.documentElement.firstChild);
+    expect(stripped).toBe(transform.mock.calls[0][0]);
+    expect(stripped.hasAttribute('xmlns')).toBe(false);
+    expect(stripped.hasAttribute('xmlns:xlink')).toBe(false);
+    expect(result).toContain('data-added="yes"');
+    expect(serialize(shape.dom)).toBe(before);
+    expect(before.match(/xmlns/g).length).toBeGreaterThan(2);
+  });
+
+  it('should strip a nested xmlns:xlink declaration from the clone of the fallback tree', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(NESTED_XLINK_TREE);
+    vi.spyOn(shape, '_stripInlineNamespaceDeclarations');
+
+    shape.getSVG(true, addAttr, true);
+
+    const nestedUse = shape._stripInlineNamespaceDeclarations.mock.calls[0][0].getElementsByTagName('use').item(0);
+
+    expect(nestedUse.hasAttribute('xmlns:xlink')).toBe(false);
+    expect(shape.dom.getElementsByTagName('use').item(0).getAttribute('xmlns:xlink')).toBe(XLINK_NS);
+  });
+
+  it('should keep the nested declaration reachable in shape.dom after a fallback call', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(NESTED_XMLNS_TREE);
+    const inner = shape.dom.getElementsByTagName('svg').item(1);
+
+    shape.getSVG(true, addAttr, true);
+
+    expect(inner.getAttribute('xmlns')).toBe(SVG_NS);
+  });
+
+  describe.each([
+    ['a plain tree', PLAIN_TREE],
+    ['a tree with a nested xmlns declaration', NESTED_XMLNS_TREE],
+    ['a tree with a nested xmlns:xlink declaration', NESTED_XLINK_TREE]
+  ])('on %s', (treeName, tree) => {
+    it.each([
+      ['getSVG(false)', shape => shape.getSVG(false)],
+      ['getSVG(true)', shape => shape.getSVG(true)],
+      ['getSVG(true, addAttr, true)', shape => shape.getSVG(true, addAttr, true)],
+      ['getSVG(false, addAttr, true)', shape => shape.getSVG(false, addAttr, true)],
+      ['getSVG(true, renameRootLikeSymbolMode, true)', shape => shape.getSVG(true, renameRootLikeSymbolMode, true)]
+    ])('should not mutate shape.dom when calling %s twice', (name, call) => {
+      expect.hasAssertions();
+
+      const shape = createShape(tree);
+      const original = shape.dom.documentElement;
+      const before = serialize(shape.dom);
+      const attributesBefore = rootAttributes(original);
+      const nodeNameBefore = original.nodeName;
+      const children = childrenOf(original);
+
+      const first = call(shape);
+      const second = call(shape);
+
+      expect(second).toBe(first);
+      expect(serialize(shape.dom)).toBe(before);
+      expect(rootAttributes(shape.dom.documentElement)).toStrictEqual(attributesBefore);
+      expect(shape.dom.documentElement).toBe(original);
+      expect(original.nodeName).toBe(nodeNameBefore);
+      expect(original.tagName).toBe(nodeNameBefore);
+      expect(original.localName).toBe(nodeNameBefore);
+      expect(childrenOf(original)).toStrictEqual(children);
+
+      for (const child of children) {
+        expect(child.parentNode).toBe(original);
+      }
+    });
+  });
+
+  describe.each([
+    ['a plain tree', PLAIN_TREE],
+    ['a tree with a nested xmlns declaration', NESTED_XMLNS_TREE],
+    ['a tree with a nested xmlns:xlink declaration', NESTED_XLINK_TREE]
+  ])('output equivalence on %s', (treeName, tree) => {
+    it.each([
+      ['addAttr', addAttr],
+      ['renameRootLikeSymbolMode', renameRootLikeSymbolMode],
+      ['a no-op', () => {}]
+    ])('should return the same string with and without rootTransform for %s', (name, fn) => {
+      expect.hasAssertions();
+
+      for (const inline of [true, false]) {
+        const withRootTransform = createShape(tree).getSVG(inline, fn, true);
+        const withoutRootTransform = createShape(tree).getSVG(inline, fn);
+
+        expect(withRootTransform).toBe(withoutRootTransform);
+        expect(withRootTransform.length).toBeGreaterThan(0);
+      }
+    });
   });
 
   it('should wrap node if shape is master', () => {
@@ -305,6 +613,59 @@ describe('testing _stripInlineNamespaceDeclarations()', () => {
     expect(shape._stripInlineNamespaceDeclarations.mock.calls[0][1]).toStrictEqual(expect.objectContaining(TEST_ELEMENT._nsMap));
     expect(shape._stripInlineNamespaceDeclarations.mock.calls[1][0]).toStrictEqual(TEST_CHILD_1);
     expect(shape._stripInlineNamespaceDeclarations.mock.calls[1][1]).toStrictEqual(expect.objectContaining(TEST_ELEMENT._nsMap));
+  });
+});
+
+describe('testing _hasDescendantNamespaceDeclarations()', () => {
+  const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
+  const check = xml => shape._hasDescendantNamespaceDeclarations(new DOMParser().parseFromString(xml, 'text/xml').documentElement);
+
+  it('should return false if only the root declares namespaces', () => {
+    expect.hasAssertions();
+
+    expect(check(PLAIN_TREE)).toBe(false);
+  });
+
+  it('should ignore the root declarations of an otherwise empty element', () => {
+    expect.hasAssertions();
+
+    expect(check(`<svg xmlns="${SVG_NS}" xmlns:xlink="${XLINK_NS}"/>`)).toBe(false);
+  });
+
+  it('should return true for a declaration on a direct child', () => {
+    expect.hasAssertions();
+
+    expect(check(`<svg xmlns="${SVG_NS}"><g xmlns="${SVG_NS}"/></svg>`)).toBe(true);
+  });
+
+  it('should return true for a declaration on a deeply nested element', () => {
+    expect.hasAssertions();
+
+    expect(check(`<svg xmlns="${SVG_NS}"><g><g><g><g><rect xmlns="${SVG_NS}"/></g></g></g></g></svg>`)).toBe(true);
+  });
+
+  it('should return true for a declaration on the last child of a last child', () => {
+    expect.hasAssertions();
+
+    expect(check(`<svg xmlns="${SVG_NS}"><a><b/></a><c><d/><e><f/><g xmlns:xlink="${XLINK_NS}"/></e></c></svg>`)).toBe(true);
+  });
+
+  it('should return true for a declaration after text and comment siblings', () => {
+    expect.hasAssertions();
+
+    expect(check(`<svg xmlns="${SVG_NS}">text<!-- c --><g><a/>more<!-- d --></g>tail<!-- e --><rect xmlns="${SVG_NS}"/></svg>`)).toBe(true);
+  });
+
+  it('should return true for a declaration in a later sibling subtree after a deep clean subtree', () => {
+    expect.hasAssertions();
+
+    expect(check(`<svg xmlns="${SVG_NS}"><g><g><g/></g></g><g><g><use xmlns:xlink="${XLINK_NS}"/></g></g></svg>`)).toBe(true);
+  });
+
+  it('should return false for a deep tree without any descendant declaration', () => {
+    expect.hasAssertions();
+
+    expect(check('<svg><a><b><c/>t</b><!-- x --><d/></a><e/>text<f><g/></f></svg>')).toBe(false);
   });
 });
 

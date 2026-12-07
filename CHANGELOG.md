@@ -9,6 +9,10 @@ All notable changes to this project are documented in this file.
 * ID and class name namespacing now walks each shape's DOM once instead of running XPath
   queries. Sprites built from large, unoptimized SVGs compile about five times faster; the
   output is unchanged.
+* Serializing a shape no longer deep-clones its DOM. Each sprite mode now clones only the shape's
+  root element, which makes builds several times faster again, with or without SVGO. The output
+  is unchanged. `shape.getSVG()` accepts a third argument, `rootTransform`, which a caller sets
+  to `true` when its transform callback only modifies the root element.
 * Attribute names are matched case-sensitively while namespacing. An attribute such as `ID="a"`
   was previously treated as an `id` and rewritten to a broken value; it is now left alone.
 
