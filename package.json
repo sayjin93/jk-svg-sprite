@@ -41,7 +41,7 @@
   },
   "main": "./lib/index.js",
   "bin": {
-    "jk-svg-sprite": "./bin/jk-svg-sprite.js"
+    "jk-svg-sprite": "bin/jk-svg-sprite.js"
   },
   "files": [
     "bin",
