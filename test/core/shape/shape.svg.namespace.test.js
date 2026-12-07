@@ -6,7 +6,6 @@ import File from 'vinyl';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import SVGShape from '../../../lib/core/shape.js';
 import SVGSpriter from '../../../lib/index.js';
-import * as csso from 'csso';
 import NotPermittedError from '../../../lib/core/errors/not-permitted-error.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -30,16 +29,6 @@ const TEST_FILE = new File({
   path: '/test_base/test_path',
   base: '/test_base/',
   cwd: '/'
-});
-
-// `minifyBlock` is a pass-through spy around the real csso, so that tests can
-// assert on its arguments while still observing the real minified output.
-// (`mockReset` in the vitest config clears the implementation before each test,
-// hence it is restored in `beforeEach` below.)
-vi.mock('csso', () => {
-  return {
-    minifyBlock: vi.fn()
-  };
 });
 
 /**
@@ -74,14 +63,6 @@ const allElements = dom => [...dom.getElementsByTagName('*')];
  * @returns {object}            Element
  */
 const findBy = (dom, name, value) => allElements(dom).find(elem => elem.getAttribute(name) === value);
-
-beforeEach(async() => {
-  const actual = await vi.importActual('csso');
-  // Cleared explicitly as well: the call counts asserted below were seen to leak between
-  // tests on rare runs, in spite of `clearMocks` / `mockReset` in the vitest config
-  vi.mocked(csso.minifyBlock).mockClear();
-  vi.mocked(csso.minifyBlock).mockImplementation(actual.minifyBlock);
-});
 
 describe('testing setNamespace()', () => {
   /**
@@ -125,7 +106,6 @@ describe('testing setNamespace()', () => {
 
     expect(serialize(shape.dom)).toBe(before);
     expect(shape._namespaced).toBe(true);
-    expect(csso.minifyBlock).not.toHaveBeenCalled();
   });
 
   it('should not change anything if shape has no namespaceIds and namespaceClassnames', () => {
@@ -138,7 +118,6 @@ describe('testing setNamespace()', () => {
 
     expect(serialize(shape.dom)).toBe(before);
     expect(shape._namespaced).toBe(false);
-    expect(csso.minifyBlock).not.toHaveBeenCalled();
   });
 
   describe('if namespaceIds', () => {
@@ -321,7 +300,7 @@ describe('testing setNamespace()', () => {
       expect(shape._namespaced).toBe(true);
     });
 
-    it('should rewrite #a selectors and url(#a) in <style> and pass the result to minifyBlock', () => {
+    it('should rewrite #a selectors and url(#a) in <style>', () => {
       expect.hasAssertions();
 
       const css = '#a{fill:url(#b)}#b{stroke:red}.c{fill:red}';
@@ -329,20 +308,17 @@ describe('testing setNamespace()', () => {
 
       shape.setNamespace('ns-');
 
-      expect(csso.minifyBlock).toHaveBeenCalledTimes(1);
-      expect(csso.minifyBlock).toHaveBeenCalledWith('#pre-ns-a{fill:url(#pre-ns-b)}#pre-ns-b{stroke:red}.c{fill:red}', { restructure: false });
       expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('#pre-ns-a{fill:url(#pre-ns-b)}#pre-ns-b{stroke:red}.c{fill:red}');
     });
 
-    it('should set the <style> content to the minified css', () => {
+    it('should not minify the <style> content, only trim it', () => {
       expect.hasAssertions();
 
-      vi.mocked(csso.minifyBlock).mockReturnValue({ css: '/*minified*/' });
-      const shape = createShape(true, false, false, svg('<g id="a"/><style>#a{fill:red}</style>'));
+      const shape = createShape(true, false, false, svg('<g id="a"/><style>\n  #a { fill : red }  \n</style>'));
 
       shape.setNamespace('ns-');
 
-      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('/*minified*/');
+      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('#ns-a { fill : red }');
     });
 
     it('should namespace a <style> element in a document without ids to substitute', () => {
@@ -352,7 +328,7 @@ describe('testing setNamespace()', () => {
 
       shape.setNamespace('ns-');
 
-      expect(csso.minifyBlock).toHaveBeenCalledWith('.c{fill:red}', { restructure: false });
+      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('.c{fill:red}');
     });
   });
 
@@ -391,8 +367,7 @@ describe('testing setNamespace()', () => {
 
       shape.setNamespace('ns-');
 
-      expect(csso.minifyBlock).toHaveBeenCalledTimes(1);
-      expect(csso.minifyBlock).toHaveBeenCalledWith('.ns-c{fill:red}#a{stroke:url(#a)}', { restructure: false });
+      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('.ns-c{fill:red}#a{stroke:url(#a)}');
     });
   });
 
@@ -407,7 +382,7 @@ describe('testing setNamespace()', () => {
       const g = shape.dom.getElementsByTagName('g')[0];
       expect(g.getAttribute('id')).toBe('pre-ns-a');
       expect(g.getAttribute('class')).toBe('ns-c');
-      expect(csso.minifyBlock).toHaveBeenCalledWith('#pre-ns-a.ns-c{fill:red}', { restructure: false });
+      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('#pre-ns-a.ns-c{fill:red}');
     });
   });
 
@@ -426,8 +401,7 @@ describe('testing setNamespace()', () => {
       expect(styles[0].namespaceURI).toBe(SVG_NS);
       expect(styles[1].namespaceURI).toBe(XHTML_NS);
       expect(styles[1].textContent).toBe('#a{color:red}');
-      expect(csso.minifyBlock).toHaveBeenCalledTimes(1);
-      expect(csso.minifyBlock).toHaveBeenCalledWith('#pre-ns-a{fill:red}', { restructure: false });
+      expect(styles[0].textContent).toBe('#pre-ns-a{fill:red}');
     });
 
     it('should namespace id and class of an element in a foreign namespace', () => {
@@ -446,11 +420,6 @@ describe('testing setNamespace()', () => {
 
 describe('testing setNamespace() with the svg options of a sprite', () => {
   const BODY = '<g id="a" class="c"/><use xlink:href="#a"/><style>.c{fill:red}#a{stroke:url(#a)}</style>';
-
-  // Do not depend on the calls of earlier tests being cleared
-  beforeEach(() => {
-    vi.mocked(csso.minifyBlock).mockClear();
-  });
 
   /**
    * @param {object} global                   Global svg options: namespaceIDs, namespaceClassnames, namespaceIDPrefix
@@ -512,7 +481,6 @@ describe('testing setNamespace() with the svg options of a sprite', () => {
     const before = serialize(createShape({ namespaceIDs: true, namespaceClassnames: false, namespaceIDPrefix: 'pre-' }).dom);
 
     expect(serialize(shape.dom)).toBe(before);
-    expect(csso.minifyBlock).not.toHaveBeenCalled();
   });
 
   it('should only turn off what the options turn off', () => {
@@ -524,7 +492,7 @@ describe('testing setNamespace() with the svg options of a sprite', () => {
     expect(g.getAttribute('id')).toBe('a');
     expect(g.getAttribute('class')).toBe('ns-c');
     expect(shape.dom.getElementsByTagName('use')[0].getAttribute('xlink:href')).toBe('#a');
-    expect(csso.minifyBlock).toHaveBeenCalledWith('.ns-c{fill:red}#a{stroke:url(#a)}', { restructure: false });
+    expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('.ns-c{fill:red}#a{stroke:url(#a)}');
   });
 
   it('should leave class names alone with namespaceClassnames: false although the global option is true', () => {
@@ -535,7 +503,7 @@ describe('testing setNamespace() with the svg options of a sprite', () => {
 
     expect(g.getAttribute('id')).toBe('pre-ns-a');
     expect(g.getAttribute('class')).toBe('c');
-    expect(csso.minifyBlock).toHaveBeenCalledWith('.c{fill:red}#pre-ns-a{stroke:url(#pre-ns-a)}', { restructure: false });
+    expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('.c{fill:red}#pre-ns-a{stroke:url(#pre-ns-a)}');
   });
 
   it('should switch on what the global options leave off, with its own prefix', () => {

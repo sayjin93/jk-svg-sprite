@@ -652,7 +652,7 @@ describe('A10: command line', () => {
     const dest = run(['--symbol']);
 
     expect(listFiles(dest).filter(file => file.endsWith('.ts'))).toStrictEqual([]);
-    expect(listFiles(dest)).toStrictEqual(['symbol/svg/sprite.css.svg']);
+    expect(listFiles(dest)).toStrictEqual(['symbol/svg/sprite.symbol.svg']);
   }, 60_000);
 
   it('does not render ts for the modes without the flag', () => {

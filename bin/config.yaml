@@ -319,7 +319,7 @@ view:
 
   sprite:
     description: Sprite path and filename (relative to --view-dest)
-    default: svg/sprite.css.svg
+    default: svg/sprite.view.svg
     alias: vs
     map: mode.view.sprite
 
@@ -449,7 +449,7 @@ defs:
 
   sprite:
     description: Sprite path and filename (relative to --defs-dest)
-    default: svg/sprite.css.svg
+    default: svg/sprite.defs.svg
     alias: ds
     map: mode.defs.sprite
 
@@ -584,8 +584,8 @@ symbol:
     map: mode.symbol.dimensions
 
   sprite:
-    description: Sprite path and filename (relative to --css-dest)
-    default: svg/sprite.css.svg
+    description: Sprite path and filename (relative to --symbol-dest)
+    default: svg/sprite.symbol.svg
     alias: ss
     map: mode.symbol.sprite
 
@@ -720,8 +720,8 @@ stack:
     map: mode.stack.dimensions
 
   sprite:
-    description: Sprite path and filename (relative to --css-dest)
-    default: svg/sprite.css.svg
+    description: Sprite path and filename (relative to --stack-dest)
+    default: svg/sprite.stack.svg
     alias: Ss
     map: mode.stack.sprite
 

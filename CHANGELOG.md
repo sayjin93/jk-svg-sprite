@@ -2,6 +2,37 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* «css» and «view» sprites with a `"vertical"` or `"horizontal"` layout no longer crash with a
+  `TypeError` when a displaced shape copy sorts before the shape it copies. This happened with
+  state shapes (`icon~hover` and a copy named `icon-end~hover`), with copy templates such as
+  `a-%s`, and with a custom `shape.sort`.
+* Selectors in a namespaced `<style>` element keep their meaning. `rect#a` used to become
+  `rect #a`, with a space that turns it into a descendant selector, so the rule stopped
+  matching. A comment at the start of the `<style>` element is no longer dropped.
+* `url()` values that do not point at a renamed ID are left exactly as written. They used to
+  lose their quotes and inner whitespace, for example in `@import url("x.css")` and in
+  `@font-face` sources. `URL(#id)` in upper case is now updated when the ID is renamed.
+* A `url()` or `href` value that happens to be the name of a built-in object property, such as
+  `constructor`, is no longer replaced with garbage.
+
+### Changed
+
+* On the command line, the default sprite file name of the «view», «defs», «symbol» and
+  «stack» modes is now `svg/sprite.<mode>.svg`, as documented and as in the API. It used to be
+  `svg/sprite.css.svg` for every mode. Pass `--<mode>-sprite svg/sprite.css.svg` to keep the old
+  name.
+* The text of a namespaced `<style>` element is no longer passed through CSSO. Apart from the
+  renamed selectors and references it is kept as written, with leading and trailing whitespace
+  removed. Shapes optimized by SVGO are unaffected, as SVGO minifies styles itself.
+
+### Maintenance
+
+* Removed the direct `csso` dependency.
+
 ## 1.5.0 — 2026-12-07
 
 ### Added

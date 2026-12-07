@@ -71,7 +71,6 @@
     "@types/vinyl": "^2.0.12",
     "@xmldom/xmldom": "^0.9.12",
     "css-tree": "^3.2.1",
-    "csso": "^5.0.5",
     "js-yaml": "^5.5.1",
     "mustache": "^4.2.0",
     "svgo": "^4.1.0",
