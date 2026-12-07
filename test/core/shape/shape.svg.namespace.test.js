@@ -223,13 +223,39 @@ describe('testing setNamespace()', () => {
 
       shape.setNamespace('ns-');
 
-      // Current behaviour: the code calls `setAttribute('xlink:href', ...)`, which does
-      // not replace the `x:href` attribute but adds a second, unbound `xlink:href` one.
+      // The attribute is updated in place: it keeps its prefix, and no second `xlink:href` is added
       const use = findBy(shape.dom, 'id', 'ns-u');
-      expect(use.getAttribute('xlink:href')).toBe('#ns-a');
-      expect(use.getAttribute('x:href')).toBe('#a');
-      expect(serialize(shape.dom)).toContain('<use id="ns-u" x:href="#a" xlink:href="#ns-a"/>');
+      expect(use.attributes).toHaveLength(2);
+      expect(use.getAttribute('x:href')).toBe('#ns-a');
+      expect(use.getAttribute('xlink:href')).toBeNull();
+      expect(use.getAttributeNS(XLINK_NS, 'href')).toBe('#ns-a');
+      expect(serialize(shape.dom)).toContain('<use id="ns-u" x:href="#ns-a"/>');
       expect(shape._namespaced).toBe(true);
+    });
+
+    it('should leave exactly one href attribute on an element using a non-xlink prefix, in document order', () => {
+      expect.hasAssertions();
+
+      const source = `<svg xmlns="${SVG_NS}" xmlns:x="${XLINK_NS}"><defs><path id="a" d="M0 0h1v1z"/></defs><use x:href="#a"/></svg>`;
+      const shape = createShape(true, false, false, source);
+
+      shape.setNamespace('ns-');
+
+      const use = shape.dom.getElementsByTagName('use').item(0);
+      expect([...use.attributes].map(({ name, value }) => [name, value])).toStrictEqual([['x:href', '#ns-a']]);
+    });
+
+    it('should keep the plain xlink:href case working with an in-place update', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<circle id="a"/><use id="u" xlink:href="#a"/>'));
+
+      shape.setNamespace('ns-');
+
+      const use = findBy(shape.dom, 'id', 'ns-u');
+      expect(use.attributes).toHaveLength(2);
+      expect(use.getAttribute('xlink:href')).toBe('#ns-a');
+      expect(serialize(shape.dom)).toContain('<use id="ns-u" xlink:href="#ns-a"/>');
     });
 
     it.each(['style', 'fill', 'stroke', 'filter', 'clip-path', 'mask', 'marker-start', 'marker-end', 'marker-mid'])('should rewrite url(#a) in the %s attribute', attribute => {

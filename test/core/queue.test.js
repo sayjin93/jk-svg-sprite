@@ -117,6 +117,89 @@ describe('testing Queue', () => {
 
       expect(queue.emit).toHaveBeenCalledWith('empty');
     });
+
+    describe('with an error', () => {
+      const TEST_FILE = new File({ path: '/base/sub/file.svg', base: '/base/' });
+      const RELATIVE_PATH = path.join('sub', 'file.svg');
+
+      beforeEach(() => {
+        spriter.error = vi.fn();
+      });
+
+      it('should not add the shape to the spriter and not distribute it', () => {
+        expect.hasAssertions();
+
+        const shape = { distribute: vi.fn(() => ([...TEST_DISTRIBUTE])) };
+
+        queue.active = 2;
+        queue.remove(new Error('boom'), shape, TEST_FILE);
+
+        expect(spriter._shapes).toStrictEqual([]);
+        expect(shape.distribute).not.toHaveBeenCalled();
+      });
+
+      it('should not add the shape to the spriter if the shape is missing', () => {
+        expect.hasAssertions();
+
+        queue.active = 1;
+
+        expect(() => {
+          queue.remove(new Error('boom'), undefined, TEST_FILE);
+        }).not.toThrow();
+        expect(spriter._shapes).toStrictEqual([]);
+      });
+
+      it('should log the relative path and the error message', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        queue.remove(new Error('boom'), TEST_SHAPE, TEST_FILE);
+
+        expect(spriter.error).toHaveBeenCalledTimes(1);
+        expect(spriter.error).toHaveBeenCalledWith('Skipping "%s" (%s)', RELATIVE_PATH, 'boom');
+      });
+
+      it('should log a string error as it is', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        queue.remove('plain string failure', TEST_SHAPE, TEST_FILE);
+
+        expect(spriter.error).toHaveBeenCalledWith('Skipping "%s" (%s)', RELATIVE_PATH, 'plain string failure');
+      });
+
+      it('should decrement the active count', () => {
+        expect.hasAssertions();
+
+        queue.active = 3;
+        queue.remove(new Error('boom'), TEST_SHAPE, TEST_FILE);
+
+        expect(queue.active).toBe(2);
+      });
+
+      it('should emit "remove" if other shapes are still active', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        vi.spyOn(queue, 'emit');
+        queue.remove(new Error('boom'), TEST_SHAPE, TEST_FILE);
+
+        expect(queue.emit).toHaveBeenCalledTimes(1);
+        expect(queue.emit).toHaveBeenCalledWith('remove');
+      });
+
+      it('should emit "empty" if it was the last active shape', () => {
+        expect.hasAssertions();
+
+        queue.active = 1;
+        vi.spyOn(queue, 'emit');
+        queue.remove(new Error('boom'), TEST_SHAPE, TEST_FILE);
+
+        expect(queue.active).toBe(0);
+        expect(queue.emit).toHaveBeenCalledTimes(1);
+        expect(queue.emit).toHaveBeenCalledWith('empty');
+      });
+    });
   });
 
   describe('testing process()', () => {
@@ -163,7 +246,7 @@ describe('testing Queue', () => {
         const TEST_FILE = 'file';
         const TEST_SHAPE = {
           complement: vi.fn().mockImplementation(fn => {
-            fn(TEST_SHAPE);
+            fn(null, TEST_SHAPE);
           })
         };
         const testFn = vi.fn();
@@ -175,8 +258,8 @@ describe('testing Queue', () => {
           return TEST_SHAPE;
         });
 
-        vi.spyOn(queue, 'remove').mockImplementation(() => {
-          testFn();
+        vi.spyOn(queue, 'remove').mockImplementation((...args) => {
+          testFn(...args);
         });
 
         queue.process();
@@ -185,7 +268,54 @@ describe('testing Queue', () => {
         expect(queue.active).toBe(3);
         expect(spriter._transformShape).toHaveBeenCalledWith(TEST_SHAPE, expect.any(Function));
         expect(TEST_SHAPE.complement).toHaveBeenCalledWith(expect.any(Function));
-        expect(testFn).toHaveBeenCalledWith();
+        // remove(error, shape, file): no error, the processed shape, and the file it came from
+        expect(testFn).toHaveBeenCalledWith(null, TEST_SHAPE, TEST_FILE);
+      });
+
+      it('should pass the complement error, the shape and the file on to remove()', async() => {
+        expect.hasAssertions();
+
+        const TEST_FILE = new File({ path: '/base/file', base: '/base/' });
+        const TEST_ERROR = new Error('complement failed');
+        const TEST_SHAPE = {
+          complement: vi.fn().mockImplementation(fn => {
+            fn(TEST_ERROR, TEST_SHAPE);
+          })
+        };
+        queue._files = [1];
+        queue.active = 2;
+        vi.spyOn(queue._files, 'shift').mockReturnValueOnce(TEST_FILE);
+        Shape.mockImplementation(function() {
+          return TEST_SHAPE;
+        });
+        vi.spyOn(queue, 'remove').mockImplementation(() => {});
+
+        queue.process();
+        await new Promise(setImmediate);
+
+        expect(queue.remove).toHaveBeenCalledWith(TEST_ERROR, TEST_SHAPE, TEST_FILE);
+      });
+
+      it('should pass the transform error on to remove() and skip complementing', async() => {
+        expect.hasAssertions();
+
+        const TEST_FILE = new File({ path: '/base/file', base: '/base/' });
+        const TEST_ERROR = new Error('transform failed');
+        const TEST_SHAPE = { complement: vi.fn() };
+        spriter._transformShape.mockImplementation((shape, cb) => cb(TEST_ERROR));
+        queue._files = [1];
+        queue.active = 2;
+        vi.spyOn(queue._files, 'shift').mockReturnValueOnce(TEST_FILE);
+        Shape.mockImplementation(function() {
+          return TEST_SHAPE;
+        });
+        vi.spyOn(queue, 'remove').mockImplementation(() => {});
+
+        queue.process();
+        await new Promise(setImmediate);
+
+        expect(TEST_SHAPE.complement).not.toHaveBeenCalled();
+        expect(queue.remove).toHaveBeenCalledWith(TEST_ERROR, undefined, TEST_FILE);
       });
 
       it('should not increase active call _spriter.error and emit "remove" event if error occured', async() => {

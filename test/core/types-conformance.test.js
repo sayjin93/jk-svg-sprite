@@ -204,7 +204,9 @@ describe('types conformance: results and templating data (13)', () => {
 
       expect(shape.first).toBe(index === 0);
       expect(shape.last).toBe(index === cssFiles.length - 1);
-      expect(shape.fileSize === null || typeof shape.fileSize === 'string').toBe(true);
+      // «css» has `example` enabled, so the size of the source file is provided as a readable string
+      expect(typeof shape.fileSize).toBe('string');
+      expect(shape.fileSize).toMatch(/^\d+(?:\.\d+)? (?:Bytes|kB|MB)$/);
       // `svg` is an accessor in «css» mode, so it is not an own enumerable key but is readable
       expect(typeof shape.svg).toBe('string');
 
@@ -239,6 +241,8 @@ describe('types conformance: results and templating data (13)', () => {
     expect(data.symbol.shapes[0].position).toBeUndefined();
     expect(data.symbol.shapes[0].dimensions).toBeUndefined();
     expect(typeof data.symbol.shapes[0].svg).toBe('string');
+    // «symbol» has no `example`: the file size is declared (as null), not computed
+    expect(data.symbol.shapes.map(shape => shape.fileSize)).toStrictEqual(Array.from({ length: cssFiles.length }, () => null));
     expect(Array.isArray(data.symbol.shapes[0].selector.dimensions)).toBe(true);
   });
 

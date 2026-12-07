@@ -123,7 +123,7 @@ For each sprite generation process, a data object is constructed that is passed 
         // Shape SVG (inline embeddable version)
         svg: '<svg> ... </svg>',
         // file size, pretty formated. Check the note below.
-        fileSize: '1 Kb'
+        fileSize: '1 kB'
       }
     ],
     // Current date (RFC-1123)

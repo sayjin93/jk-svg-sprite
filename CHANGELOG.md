@@ -2,6 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* A shape transform that reports an error no longer crashes the spriter with a `TypeError`. The
+  shape is skipped and an error is logged, as already happened for unparsable files. The same
+  applies to errors while complementing a shape.
+* `fileSize` in the templating data is now filled in for every mode whose `example` option is
+  enabled. It used to be `null` in all cases, so the bundled example documents showed no file
+  sizes.
+* «symbol» sprites no longer keep a redundant `xmlns` declaration on `<svg>` elements nested
+  inside a shape. In all modes, a redundant declaration below an element that declares nothing
+  itself is now removed as well.
+* Displaced shape copies written as standalone files (`shape.dest`, `getShapes()`) now declare
+  the `xlink` prefix they use. They were not well-formed before.
+* Namespacing IDs in a shape that binds the XLink namespace to a prefix other than `xlink` (for
+  example `x:href`) now updates that attribute. It used to leave it pointing at the old ID and
+  add a second, undeclared `xlink:href` attribute.
+
 ## 1.2.0 — 2026-12-07
 
 ### Added

@@ -153,6 +153,84 @@ describe('testing layout()', () => {
     );
   });
 
+  describe('file sizes', () => {
+    const makeShape = (id, contents) => ({
+      id,
+      base: id,
+      master: null,
+      getDimensions: vi.fn().mockReturnValue({ width: 10, height: 10 }),
+      config: { spacing: { padding: { top: 0, right: 0, bottom: 0, left: 0 } } },
+      source: { contents }
+    });
+
+    /**
+     * Run layout() for a mode and return the data the mode layouter was constructed with
+     *
+     * @param {object} config       Layouter config
+     * @param {string} key          Result key
+     * @param {string} mode         Mode
+     * @param {object} layouter     Layouter (to run several modes on the same instance)
+     * @returns {object}            Data handed to the mode layouter
+     */
+    const layoutData = (config, key, mode, layouter = new SVGSpriteLayouter(spriter, config)) => {
+      const layout = layouters[mode].mockImplementation(function() {
+        return { layout: vi.fn() };
+      });
+
+      layouter.layout({}, key, mode, noop);
+
+      return layout.mock.calls.at(-1)[2];
+    };
+
+    beforeEach(() => {
+      spriter._shapes = [makeShape('one', 'test'), makeShape('two', 'x'.repeat(2048))];
+    });
+
+    it.each([
+      ['example: true', true],
+      ['example: {dest: ...}', { dest: 'x.html' }]
+    ])('should set the file size of every shape if the mode has %s', (name, example) => {
+      expect.hasAssertions();
+
+      const data = layoutData({ css: { example } }, 'css', 'css');
+
+      expect(data.shapes.map(shape => shape.fileSize)).toStrictEqual(['4 Bytes', '2 kB']);
+    });
+
+    it.each([
+      ['example is not configured', {}],
+      ['example is false', { example: false }]
+    ])('should leave the file size null if %s', (name, modeConfig) => {
+      expect.hasAssertions();
+
+      const data = layoutData({ css: modeConfig }, 'css', 'css');
+
+      expect(data.shapes.map(shape => shape.fileSize)).toStrictEqual([null, null]);
+    });
+
+    it('should set the file size only for the modes that have an example', () => {
+      expect.hasAssertions();
+
+      const layouter = new SVGSpriteLayouter(spriter, { css: { example: true }, symbol: true });
+      const cssData = layoutData(null, 'css', 'css', layouter);
+      const symbolData = layoutData(null, 'symbol', 'symbol', layouter);
+      const cssAgain = layoutData(null, 'css', 'css', layouter);
+
+      expect(cssData.shapes.map(shape => shape.fileSize)).toStrictEqual(['4 Bytes', '2 kB']);
+      expect(symbolData.shapes.map(shape => shape.fileSize)).toStrictEqual([null, null]);
+      expect(cssAgain.shapes.map(shape => shape.fileSize)).toStrictEqual(['4 Bytes', '2 kB']);
+    });
+
+    it('should not leak the file sizes into the common data', () => {
+      expect.hasAssertions();
+
+      const layouter = new SVGSpriteLayouter(spriter, { css: { example: true } });
+      layoutData(null, 'css', 'css', layouter);
+
+      expect(layouter._commonData.shapes.map(shape => shape.fileSize)).toStrictEqual([null, null]);
+    });
+  });
+
   it('should merge data with spriter`s config.variables', () => {
     expect.hasAssertions();
 
@@ -223,7 +301,7 @@ describe('testing constructor', () => {
     });
   });
 
-  it('should fill up shapes with file sizes if config.example is true', () => {
+  it('should leave the file sizes unset in _commonData, whatever config.example says', () => {
     expect.hasAssertions();
 
     const TEST_SHAPE = {
@@ -241,11 +319,14 @@ describe('testing constructor', () => {
       TEST_SHAPE
     ];
     const layouter = new SVGSpriteLayouter(spriter, {
-      example: true
+      example: true,
+      css: { example: true }
     });
 
+    // The size is a per-mode property: layout() fills it in for the modes that render an example
+    expect(layouter._commonData.shapes).toHaveLength(1);
     expect(layouter._commonData.shapes[0]).toStrictEqual(expect.objectContaining({
-      fileSize: '4 Bytes'
+      fileSize: null
     }));
   });
 

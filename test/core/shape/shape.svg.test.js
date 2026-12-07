@@ -352,7 +352,7 @@ describe('testing getSVG()', () => {
       id: TEST_ID
     };
     const TEST_SVG = {
-      setAttribute: vi.fn()
+      setAttributeNS: vi.fn()
     };
     // @xmldom/xmldom 0.9 validates what it serializes, so this has to be a
     // real node rather than the empty string 0.8 tolerated
@@ -362,7 +362,7 @@ describe('testing getSVG()', () => {
     shape.getSVG();
 
     expect(shape.dom.createElementNS).toHaveBeenCalledWith('http://www.w3.org/2000/svg', 'use');
-    expect(TEST_SVG.setAttribute).toHaveBeenCalledWith('xlink:href', `#${TEST_ID}`);
+    expect(TEST_SVG.setAttributeNS).toHaveBeenCalledWith('http://www.w3.org/1999/xlink', 'xlink:href', `#${TEST_ID}`);
   });
 
   it('should return serialized string with declarations if inline is true', () => {
@@ -610,6 +610,55 @@ describe('testing getSVG(true) namespace output', () => {
     expect(outside.getAttributeNodeNS(XLINK_NS, 'href').value).toBe('#b');
   });
 
+  it('should strip an svg declaration on a nested svg below an element that declares nothing', () => {
+    expect.hasAssertions();
+
+    const tree = `<svg ${DECLARATION_SVG} ${DECLARATION_XLINK}><g><svg ${DECLARATION_SVG} id="in"><path d="M0 0h1v1z"/></svg></g></svg>`;
+    const result = createShape(tree).getSVG(true);
+
+    expect(result).toBe('<svg><g><svg id="in"><path d="M0 0h1v1z"/></svg></g></svg>');
+    expect(result).not.toContain('xmlns');
+
+    const nested = parseInSprite(result).getElementsByTagNameNS(SVG_NS, 'svg').item(1);
+
+    expect(nested.getAttribute('id')).toBe('in');
+    expect(nested.namespaceURI).toBe(SVG_NS);
+  });
+
+  it('should strip declarations below a root that a transform renamed to <symbol> and stripped of its declarations', () => {
+    expect.hasAssertions();
+
+    const tree = `<svg ${DECLARATION_SVG} ${DECLARATION_XLINK} viewBox="0 0 1 1"><svg ${DECLARATION_SVG} id="in"><use xmlns:xlink="${XLINK_NS}" xlink:href="#a"/></svg></svg>`;
+    const result = createShape(tree).getSVG(true, renameRootLikeSymbolMode);
+
+    expect(result.startsWith('<symbol')).toBe(true);
+    expect(result).not.toContain('xmlns');
+
+    const nested = parseInSprite(result).getElementsByTagNameNS(SVG_NS, 'svg').item(0);
+
+    expect(nested.getAttribute('id')).toBe('in');
+    expect(nested.namespaceURI).toBe(SVG_NS);
+    expect(nested.getElementsByTagNameNS(SVG_NS, 'use').item(0).getAttributeNodeNS(XLINK_NS, 'href').value).toBe('#a');
+  });
+
+  it('should keep the XHTML default namespace and the svg declaration nested in it below a <symbol> root', () => {
+    expect.hasAssertions();
+
+    const result = createShape(FOREIGN_OBJECT_TREE).getSVG(true, renameRootLikeSymbolMode);
+
+    expect(result).toBe(`<symbol id="renamed"><foreignObject><div xmlns="${XHTML_NS}"><svg ${DECLARATION_SVG}><use xlink:href="#a"/></svg></div></foreignObject></symbol>`);
+  });
+
+  it('should keep an xlink declaration below an ancestor that rebinds xlink, below a <symbol> root', () => {
+    expect.hasAssertions();
+
+    const result = createShape(REDECLARED_XLINK_TREE).getSVG(true, renameRootLikeSymbolMode);
+
+    expect(result).toContain(`<g xmlns:xlink="${OTHER_NS}" xlink:foo="1">`);
+    expect(result).toContain(`<use xmlns:xlink="${XLINK_NS}" xlink:href="#a"/>`);
+    expect(result).not.toContain(DECLARATION_SVG);
+  });
+
   it('should preserve attribute values and text that merely look like a declaration', () => {
     expect.hasAssertions();
 
@@ -638,14 +687,58 @@ describe('testing getSVG(true) namespace output', () => {
     expect(childrenOf(root)).toHaveLength(2);
   });
 
-  it('should serialize a distributed copy as a bare use with getSVG(true) and keep its declaration with getSVG(false)', () => {
+  it('should serialize a distributed copy as a bare use with getSVG(true) and keep its declarations with getSVG(false)', () => {
     expect.hasAssertions();
 
     const shape = createShape(NAMESPACED_TREE);
     shape.master = { id: 'm' };
 
     expect(shape.getSVG(true)).toBe('<use xlink:href="#m"/>');
-    expect(shape.getSVG(false)).toBe(`<use xlink:href="#m" ${DECLARATION_SVG}/>`);
+
+    const standalone = shape.getSVG(false);
+
+    expect(standalone).toMatch(/^<use /);
+    expect(standalone).toContain(DECLARATION_SVG);
+    expect(standalone).toContain(DECLARATION_XLINK);
+    expect(standalone).toContain('xlink:href="#m"');
+  });
+
+  it('should serialize a distributed copy standalone as well-formed XML with the href in the XLink namespace', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(NAMESPACED_TREE);
+    shape.master = { id: 'm' };
+
+    const standalone = shape.getSVG(false);
+    const parsed = new DOMParser({
+      onError: (level, message) => {
+        throw new Error(`${level}: ${message}`);
+      }
+    }).parseFromString(standalone, 'text/xml');
+    const { documentElement } = parsed;
+
+    expect(documentElement.localName).toBe('use');
+    expect(documentElement.namespaceURI).toBe(SVG_NS);
+    expect(documentElement.attributes).toHaveLength(3);
+
+    const href = documentElement.getAttributeNodeNS(XLINK_NS, 'href');
+
+    expect(href).not.toBeNull();
+    expect(href.namespaceURI).toBe(XLINK_NS);
+    expect(href.value).toBe('#m');
+  });
+
+  it('should leave the master DOM of a distributed copy untouched', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(NAMESPACED_TREE);
+    const before = serialize(shape.dom);
+    shape.master = { id: 'm' };
+
+    shape.getSVG(false);
+    shape.getSVG(true);
+
+    expect(serialize(shape.dom)).toBe(before);
   });
 
   it.each([
