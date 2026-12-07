@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Maintenance
+
+* Updated dependencies: `xpath` 0.1.0, `js-yaml` 5.5.1. `xpath` 0.1.0 has breaking changes
+  (single-node selection returns `null` instead of `undefined`), none of which affect this
+  package.
+* Updated development dependencies: `eslint` 10.16.0, `globals` 17.15.0, `vitest` and
+  `@vitest/coverage-v8` 5.1.2, `sass` 1.108.2, `playwright-chromium` 1.65.2.
+
 ## 1.0.2 — 2026-10-17
 
 ### Changed
