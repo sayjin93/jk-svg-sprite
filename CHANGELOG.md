@@ -16,6 +16,15 @@ All notable changes to this project are documented in this file.
 * Attribute names are matched case-sensitively while namespacing. An attribute such as `ID="a"`
   was previously treated as an `id` and rewritten to a broken value; it is now left alone.
 
+### Fixed
+
+* Shapes inside a sprite no longer carry redundant namespace declarations. Every shape used to
+  repeat `xmlns="http://www.w3.org/2000/svg"`, and every element with an `xlink:` attribute
+  repeated `xmlns:xlink`, although the sprite root already declares both. Sprites are smaller as
+  a result, and inline sprites (`mode.<mode>.inline`) now contain no SVG namespace declarations,
+  as documented. Declarations a shape really needs, such as those below a `<foreignObject>`, are
+  kept. Standalone shape files are unchanged.
+
 ### Maintenance
 
 * Removed the `xpath` dependency.
