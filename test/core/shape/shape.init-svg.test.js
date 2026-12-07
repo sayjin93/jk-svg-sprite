@@ -19,6 +19,12 @@ const TEST_SPRITER = {
 // an ESM mock factory must return the module shape, not the export itself
 vi.mock('../../../lib/core/utils/fix-xml-string.js', () => ({ default: vi.fn() }));
 
+// Cleared explicitly as well: call counts were seen to leak between tests on rare runs,
+// in spite of `clearMocks` / `mockReset` in the vitest config
+beforeEach(() => {
+  vi.mocked(fixXMLString).mockClear();
+});
+
 describe('testing _initSVG()', () => {
   it('should call fixXMLString if passed svg is not normal', () => {
     expect.hasAssertions();

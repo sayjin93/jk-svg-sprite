@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+* `shape.transformTimeout`: the time in milliseconds a single shape transform may take to call
+  back, `30000` by default. A transform that never calls back used to stall `compile()` forever
+  without any message. Now the shape is skipped with an error once the time is up. Set it to `0`
+  to turn the timeout off.
+
+### Changed
+
+* A shape that SVGO cannot optimize now produces one error line instead of two. The line reads
+  `Skipping "<file>" (SVGO: <message>)`; the detailed line with the stack trace is logged at
+  `debug` level. An SVGO `plugins` option that is not an array is reported with a clear message.
+* An exception thrown by your own code while the SVGO transform is running, for example from a
+  `compile()` callback, is no longer caught and reported as an SVGO failure. It now surfaces
+  like any other exception.
+
+### Fixed
+
+* `data.<mode>.shapes[n].svg` of the «defs», «symbol» and «stack» modes now keeps the value of
+  the compile run it belongs to. It used to be computed when read, so reading it after a later
+  run returned that run's state. HTML examples of these modes no longer serialize every shape
+  twice.
+* `shape.title` and `shape.description` point at the elements of the current document again
+  after `shape.resetNamespace()`.
+
 ## 1.3.1 — 2026-12-07
 
 ### Fixed

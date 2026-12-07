@@ -20,9 +20,13 @@ describe('testing transforms.svgo', () => {
         svg: {
           xmlDeclaration: false,
           doctypeDeclaration: false
+        },
+        log: {
+          transports: []
         }
       },
-      error: vi.fn()
+      error: vi.fn(),
+      debug: vi.fn()
     };
     const shape = {
       setSVG: vi.fn(),
@@ -50,9 +54,13 @@ describe('testing transforms.svgo', () => {
         svg: {
           xmlDeclaration: true,
           doctypeDeclaration: true
+        },
+        log: {
+          transports: []
         }
       },
-      error: vi.fn()
+      error: vi.fn(),
+      debug: vi.fn()
     };
     const shape = {
       setSVG: vi.fn(),
@@ -83,9 +91,13 @@ describe('testing transforms.svgo', () => {
         svg: {
           xmlDeclaration: true,
           doctypeDeclaration: true
+        },
+        log: {
+          transports: []
         }
       },
-      error: vi.fn()
+      error: vi.fn(),
+      debug: vi.fn()
     };
     const shape = {
       setSVG: vi.fn(),
@@ -183,7 +195,7 @@ describe('testing transforms.svgo', () => {
     expect(noop).toHaveBeenCalledWith(null);
   });
 
-  it('should call callback with error and call spriter.error if error raised', () => {
+  it('should call callback with a wrapped error and log the details at debug level if error raised', () => {
     expect.hasAssertions();
 
     const TEST_ERROR = new Error('test');
@@ -206,7 +218,103 @@ describe('testing transforms.svgo', () => {
     });
     svgoTransform(shape, {}, spriter, noop);
 
-    expect(noop).toHaveBeenCalledWith(TEST_ERROR);
-    expect(spriter.error).toHaveBeenCalledWith('Optimizing "%s" with SVGO failed with error "%s"', 'name', TEST_ERROR);
+    expect(noop).toHaveBeenCalledTimes(1);
+
+    const error = noop.mock.calls[0][0];
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe('SVGO: test');
+    expect(error.cause).toBe(TEST_ERROR);
+    expect(spriter.debug).toHaveBeenCalledWith('Optimizing "%s" with SVGO failed with error "%s"', 'name', TEST_ERROR);
+    expect(spriter.error).not.toHaveBeenCalled();
+  });
+
+  describe('plugins option', () => {
+    /**
+     * @param {boolean} declarations    Value of `svg.xmlDeclaration` and `svg.doctypeDeclaration`
+     * @returns {object}                Spriter mock
+     */
+    const createSpriter = declarations => ({
+      config: {
+        svg: {
+          xmlDeclaration: declarations,
+          doctypeDeclaration: declarations
+        },
+        log: {
+          transports: []
+        }
+      },
+      error: vi.fn(),
+      debug: vi.fn()
+    });
+    const createShape = () => ({
+      name: 'name',
+      setSVG: vi.fn(),
+      getSVG: vi.fn().mockReturnValue(TEST_SVG)
+    });
+
+    describe.each([true, false])('with xmlDeclaration %s', declarations => {
+      it.each([
+        ['an empty object', {}],
+        ['a non-empty object', { name: 'preset-default' }],
+        ['a string', 'preset-default'],
+        ['a number', 5],
+        ['true', true]
+      ])('should call callback with a TypeError if plugins is %s', (name, plugins) => {
+        expect.hasAssertions();
+
+        svgoTransform(createShape(), { plugins }, createSpriter(declarations), noop);
+
+        expect(noop).toHaveBeenCalledTimes(1);
+
+        const error = noop.mock.calls[0][0];
+
+        expect(error).toBeInstanceOf(TypeError);
+        expect(error.message).toBe('SVGO: the "plugins" option must be an array');
+        expect(svgo.optimize).not.toHaveBeenCalled();
+      });
+    });
+
+    it.each([
+      ['null', { plugins: null }],
+      ['undefined', { plugins: undefined }],
+      ['missing', {}]
+    ])('should fall back to the default preset if plugins is %s', (name, config) => {
+      expect.hasAssertions();
+
+      vi.mocked(svgo.optimize).mockReturnValueOnce({});
+      svgoTransform(createShape(), config, createSpriter(true), noop);
+
+      expect(svgo.optimize).toHaveBeenCalledWith(TEST_SVG, { plugins: ['preset-default'] });
+      expect(noop).toHaveBeenCalledTimes(1);
+      expect(noop).toHaveBeenCalledWith(null);
+    });
+
+    it('should call callback exactly once with null on success', () => {
+      expect.hasAssertions();
+
+      vi.mocked(svgo.optimize).mockReturnValueOnce({});
+      svgoTransform(createShape(), {}, createSpriter(true), noop);
+
+      expect(noop).toHaveBeenCalledTimes(1);
+      expect(noop).toHaveBeenCalledWith(null);
+    });
+
+    it('should not catch an exception thrown by the callback itself', () => {
+      expect.hasAssertions();
+
+      const spriter = createSpriter(true);
+      const callback = vi.fn(() => {
+        throw new Error('from the callback');
+      });
+
+      vi.mocked(svgo.optimize).mockReturnValueOnce({});
+
+      expect(() => svgoTransform(createShape(), {}, spriter, callback)).toThrow('from the callback');
+      expect(callback).toHaveBeenCalledTimes(1);
+      expect(callback).toHaveBeenCalledWith(null);
+      expect(spriter.debug).not.toHaveBeenCalled();
+      expect(spriter.error).not.toHaveBeenCalled();
+    });
   });
 });

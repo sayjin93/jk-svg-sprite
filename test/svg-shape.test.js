@@ -11,6 +11,12 @@ import ArgumentError from '../lib/core/errors/argument-error.js';
 // an ESM mock factory must return the module shape, not the export itself
 vi.mock('../lib/core/utils/fix-xml-string.js', () => ({ default: vi.fn() }));
 
+// Cleared explicitly as well: call counts were seen to leak between tests on rare runs,
+// in spite of `clearMocks` / `mockReset` in the vitest config
+beforeEach(() => {
+  vi.mocked(fixXMLString).mockClear();
+});
+
 const TEST_SVG = `<svg viewBox="0 0
                                 16 16"></svg>`;
 const FIXED_TEST_SVG = '<svg viewBox="0 0 16 16"></svg>';

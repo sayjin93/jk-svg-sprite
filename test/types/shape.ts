@@ -198,3 +198,6 @@ shape._getSpriteSVG({}, true);
 export const precision = shape._precision;
 // @ts-expect-error `_namespaced` is private
 export const namespaced = shape._namespaced;
+
+// The resolved timeout of the transforms is always a number (whole milliseconds, `0` if disabled)
+export type _ConfigTransformTimeout = Expect<Equal<typeof shape.config.transformTimeout, number>>;

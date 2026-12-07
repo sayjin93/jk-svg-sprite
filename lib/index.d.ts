@@ -133,6 +133,10 @@ export interface ShapeSpacingConfig {
 
 /**
  * Custom shape transformation. Must call `callback` exactly once.
+ *
+ * A transform that returns without having called back must do so within `shape.transformTimeout`
+ * milliseconds; otherwise the shape is skipped with an error log, and a later call is ignored
+ * (logged at `verbose` level).
  */
 export type ShapeTransformCallback = (
   shape: SVGShape,
@@ -171,6 +175,14 @@ export interface ShapeConfig {
    * @default ['svgo']
    */
   transform?: ShapeTransform[];
+  /**
+   * Time in milliseconds a single transform may take to call back after it has returned. A transform
+   * that has not called back by then fails: the shape is skipped with an error log. Applies to each
+   * transform call separately. `0` (or any value that is not a positive number) disables the timeout.
+   *
+   * @default 30000
+   */
+  transformTimeout?: number;
   /**
    * Shape sort callback.
    *
@@ -489,6 +501,8 @@ interface ResolvedShapeConfig {
   spacing: { padding: Padding; box?: 'content' | 'padding' | 'icon' };
   /** Normalised transforms as `[name, options or callback]` pairs. */
   transform: Array<[name: string, options: object]>;
+  /** Transform timeout in whole milliseconds; `0` if disabled. */
+  transformTimeout: number;
   /** Shape sort callback. */
   sort: (a: SVGShape, b: SVGShape) => number;
   /** Meta data keyed by shape ID or file name. */

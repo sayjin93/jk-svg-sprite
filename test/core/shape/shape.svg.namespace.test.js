@@ -1,4 +1,7 @@
 import { Buffer } from 'node:buffer';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import File from 'vinyl';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import SVGShape from '../../../lib/core/shape.js';
@@ -74,6 +77,9 @@ const findBy = (dom, name, value) => allElements(dom).find(elem => elem.getAttri
 
 beforeEach(async() => {
   const actual = await vi.importActual('csso');
+  // Cleared explicitly as well: the call counts asserted below were seen to leak between
+  // tests on rare runs, in spite of `clearMocks` / `mockReset` in the vitest config
+  vi.mocked(csso.minifyBlock).mockClear();
   vi.mocked(csso.minifyBlock).mockImplementation(actual.minifyBlock);
 });
 
@@ -766,5 +772,197 @@ describe('testing resetNamespace() of a complemented shape', () => {
 
     expect(shape._namespace).toBe('a');
     expect(classesOf(shape)).toStrictEqual(['ac ad']);
+  });
+});
+
+describe('testing the title and description of a shape after resetNamespace()', () => {
+  const NAMESPACED = { namespaceIDs: true, namespaceClassnames: true };
+  const NOT_NAMESPACED = { namespaceIDs: false, namespaceClassnames: false };
+  const BODY = '<defs><path id="p" d="M0 0h10v10z"/></defs><use href="#p"/>';
+  const WITH_METADATA = svg(`<title>Source title</title><desc>Source description</desc>${BODY}`, 'viewBox="0 0 10 10"');
+  const WITHOUT_METADATA = svg(BODY, 'viewBox="0 0 10 10"');
+  const tempDirs = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * Compile a real spriter with one shape and return that shape
+   *
+   * @param {string} source           SVG source
+   * @param {object} svgConfig        Global `svg` options
+   * @param {object} [shapeConfig]    Further `shape` options
+   * @returns {Promise<SVGShape>}     Complemented shape
+   */
+  const compile = async(source, svgConfig, shapeConfig = {}) => {
+    const spriter = new SVGSpriter({ log: false, svg: svgConfig, shape: { transform: [], ...shapeConfig } });
+
+    spriter.add('/base/shape.svg', 'shape.svg', source);
+    await spriter.compileAsync({ symbol: true });
+
+    return spriter._shapes[0];
+  };
+
+  /**
+   * Write a meta data file (in a directory removed after the test)
+   *
+   * @param {string} yaml     YAML
+   * @returns {string}        Path of the file
+   */
+  const metaFile = yaml => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jk-svg-sprite-meta-'));
+    const file = path.join(dir, 'meta.yaml');
+
+    tempDirs.push(dir);
+    fs.writeFileSync(file, yaml);
+
+    return file;
+  };
+
+  describe('metadata of the source', () => {
+    it('should reference the elements of the new document after the reset re-parsed it', async() => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITH_METADATA, NAMESPACED);
+      const dom = shape.dom;
+      const title = shape.title;
+      const description = shape.description;
+
+      expect(shape._namespaced).toBe(true);
+      expect(title.ownerDocument).toBe(dom);
+      expect(description.ownerDocument).toBe(dom);
+
+      shape.resetNamespace();
+
+      expect(shape.dom).not.toBe(dom);
+      expect(shape.title).not.toBe(title);
+      expect(shape.description).not.toBe(description);
+      expect(shape.title.ownerDocument).toBe(shape.dom);
+      expect(shape.description.ownerDocument).toBe(shape.dom);
+      expect(shape.title).toBe(shape.dom.getElementsByTagName('title')[0]);
+      expect(shape.description).toBe(shape.dom.getElementsByTagName('desc')[0]);
+      expect(shape.title.textContent).toBe('Source title');
+      expect(shape.description.textContent).toBe('Source description');
+    });
+
+    it('should keep both null for a shape without them', async() => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITHOUT_METADATA, NAMESPACED);
+
+      expect(shape.title).toBeNull();
+      expect(shape.description).toBeNull();
+
+      shape.resetNamespace();
+
+      expect(shape.title).toBeNull();
+      expect(shape.description).toBeNull();
+    });
+
+    it('should keep the very same elements if the reset does not re-parse (shape not namespaced)', async() => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITH_METADATA, NOT_NAMESPACED);
+      const dom = shape.dom;
+      const title = shape.title;
+      const description = shape.description;
+
+      expect(shape._namespaced).toBe(false);
+
+      shape.resetNamespace();
+
+      expect(shape.dom).toBe(dom);
+      expect(shape.title).toBe(title);
+      expect(shape.description).toBe(description);
+      expect(shape.title.ownerDocument).toBe(shape.dom);
+    });
+  });
+
+  describe('metadata injected from shape.meta', () => {
+    const META = 'shape:\n  title: Meta title\n  description: Meta description\n';
+
+    it('should reference the injected elements of the new document after the reset', async() => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITHOUT_METADATA, NAMESPACED, { meta: metaFile(META) });
+      const dom = shape.dom;
+      const title = shape.title;
+
+      expect(title.textContent).toBe('Meta title');
+      expect(title.ownerDocument).toBe(dom);
+
+      shape.resetNamespace();
+
+      expect(shape.dom).not.toBe(dom);
+      expect(shape.title).not.toBe(title);
+      expect(shape.title.ownerDocument).toBe(shape.dom);
+      expect(shape.description.ownerDocument).toBe(shape.dom);
+      expect(shape.title.textContent).toBe('Meta title');
+      expect(shape.description.textContent).toBe('Meta description');
+      expect(shape.title).toBe(shape.dom.getElementsByTagName('title')[0]);
+      expect(shape.description).toBe(shape.dom.getElementsByTagName('desc')[0]);
+    });
+
+    it('should reference the elements carrying the values of the meta data if the source had its own', async() => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITH_METADATA, NAMESPACED, { meta: metaFile(META) });
+
+      shape.resetNamespace();
+
+      expect(shape.title.ownerDocument).toBe(shape.dom);
+      expect(shape.description.ownerDocument).toBe(shape.dom);
+      expect(shape.title.textContent).toBe('Meta title');
+      expect(shape.description.textContent).toBe('Meta description');
+      expect(shape.dom.getElementsByTagName('title')).toHaveLength(1);
+      expect(shape.dom.getElementsByTagName('desc')).toHaveLength(1);
+    });
+
+    it('should keep the very same elements if the reset does not re-parse (shape not namespaced)', async() => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITHOUT_METADATA, NOT_NAMESPACED, { meta: metaFile(META) });
+      const title = shape.title;
+      const description = shape.description;
+
+      shape.resetNamespace();
+
+      expect(shape.title).toBe(title);
+      expect(shape.description).toBe(description);
+      expect(shape.title.ownerDocument).toBe(shape.dom);
+      expect(shape.title.textContent).toBe('Meta title');
+    });
+  });
+
+  describe('_getSpriteSVG() with namespacing options of its own', () => {
+    it.each([
+      ['global namespacing off, on in the sprite', NOT_NAMESPACED, { namespaceIDs: true }, 'id="ap"'],
+      ['global namespacing on, off in the sprite', NAMESPACED, { namespaceIDs: false, namespaceClassnames: false }, 'id="p"']
+    ])('should leave title, description and dom of the shape alone (%s)', async(name, svgConfig, override, expectedId) => {
+      expect.hasAssertions();
+
+      const shape = await compile(WITH_METADATA, svgConfig);
+      const dom = shape.dom;
+      const title = shape.title;
+      const description = shape.description;
+
+      // Twice: the second call uses the cached variant
+      for (const attempt of [1, 2]) {
+        const sprite = shape._getSpriteSVG(override, true);
+
+        // The sprite's document was used, not the shape's own one
+        expect(sprite, `call ${attempt}`).toContain(expectedId);
+        expect(sprite, `call ${attempt}`).toContain('<title>Source title</title>');
+        expect(shape.getSVG(true), `call ${attempt}`).not.toContain(expectedId);
+        expect(shape.dom, `call ${attempt}`).toBe(dom);
+        expect(shape.title, `call ${attempt}`).toBe(title);
+        expect(shape.description, `call ${attempt}`).toBe(description);
+        expect(shape.title.ownerDocument, `call ${attempt}`).toBe(shape.dom);
+        expect(shape.description.ownerDocument, `call ${attempt}`).toBe(shape.dom);
+      }
+    });
   });
 });

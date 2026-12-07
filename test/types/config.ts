@@ -438,3 +438,26 @@ export const invalidTransforms: ShapeTransform[] = [
   // @ts-expect-error a number is not a transform
   42
 ];
+
+/* -------------------------------------------------------------------------- */
+/* shape.transformTimeout                                                     */
+/* -------------------------------------------------------------------------- */
+
+// A number of milliseconds; `0` turns the timeout off
+export const transformTimeouts: ShapeConfig[] = [
+  { transformTimeout: 500 },
+  { transformTimeout: 0 },
+  { transform: [], transformTimeout: 30000 }
+];
+export const transformTimeoutInConfig: Config = { shape: { transformTimeout: 500 } };
+export const transformTimeoutSpriter = svgSprite({ shape: { transformTimeout: 0 } });
+
+// Anything but a number is rejected
+export const rejectedTransformTimeouts: ShapeConfig[] = [
+  // @ts-expect-error a numeric string is not a number
+  { transformTimeout: '500' },
+  // @ts-expect-error a boolean is not a number
+  { transformTimeout: false },
+  // @ts-expect-error a boolean is not a number
+  { transformTimeout: true }
+];

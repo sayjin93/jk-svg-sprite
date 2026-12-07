@@ -15,6 +15,10 @@
  * 12. the global `svg.precision` accepts `0` (integers) and treats anything negative or unparsable as full precision (config.js)
  * 13. `resetNamespace()` undoes the namespacing whatever options were used, so that a wider namespace gets applied to all shapes (shape.js, index.js)
  * 14. shapes keep their namespaces across compiles, whatever the order they were added in or the modes compiled (index.js)
+ * 15. a shape transform that never calls back is given up on after `shape.transformTimeout`, and a late call is ignored (config.js, index.js)
+ * 16. a failing SVGO transform logs a single error line, and exceptions of the processing chain are no SVGO failures (transform/svgo.js)
+ * 17. `data.<key>.shapes[n].svg` keeps the value of the compile run it belongs to (mode/defs.js, mode/stack.js, mode/symbol.js)
+ * 18. `shape.title` and `shape.description` reference the current document after `resetNamespace()` (shape.js)
  */
 
 import path from 'node:path';
@@ -117,6 +121,37 @@ const catchError = fn => {
   } catch (error) {
     return error;
   }
+};
+
+/**
+ * Run a function, then watch for a moment for exceptions and rejections nobody handled
+ *
+ * The probes are added next to the handlers of the test runner and removed again afterwards.
+ *
+ * @param {Function} fn       Function (may be asynchronous)
+ * @returns {Promise<Array>}  Everything that surfaced as an uncaught exception or unhandled rejection
+ */
+const collectProcessErrors = async fn => {
+  const surfaced = [];
+  const probe = error => {
+    surfaced.push(error);
+  };
+
+  process.on('uncaughtException', probe);
+  process.on('unhandledRejection', probe);
+
+  try {
+    await fn();
+    // Late callbacks, timers and rejections get a chance to surface
+    await new Promise(resolve => {
+      setTimeout(resolve, 40);
+    });
+  } finally {
+    process.off('uncaughtException', probe);
+    process.off('unhandledRejection', probe);
+  }
+
+  return surfaced;
 };
 
 afterEach(() => {
@@ -1131,37 +1166,6 @@ describe('fix 9: a shape transform that misbehaves neither crashes nor hangs the
         spriter.add(`/base/${name}`, name, SRC);
       }
     }).not.toThrow();
-  };
-
-  /**
-   * Run a function, then watch for a moment for exceptions and rejections nobody handled
-   *
-   * The probes are added next to the handlers of the test runner and removed again afterwards.
-   *
-   * @param {Function} fn       Function (may be asynchronous)
-   * @returns {Promise<Array>}  Everything that surfaced as an uncaught exception or unhandled rejection
-   */
-  const collectProcessErrors = async fn => {
-    const surfaced = [];
-    const probe = error => {
-      surfaced.push(error);
-    };
-
-    process.on('uncaughtException', probe);
-    process.on('unhandledRejection', probe);
-
-    try {
-      await fn();
-      // Late callbacks, timers and rejections get a chance to surface
-      await new Promise(resolve => {
-        setTimeout(resolve, 40);
-      });
-    } finally {
-      process.off('uncaughtException', probe);
-      process.off('unhandledRejection', probe);
-    }
-
-    return surfaced;
   };
 
   it('9a: extra values passed to a callback do not shift the arguments of the next transform', async() => {
@@ -2696,5 +2700,765 @@ describe('fix 14: shapes keep their namespaces across compiles', () => {
       expect(spritesOf(second.result)).toStrictEqual(sprites);
       expect(text(second.result.symbol.sprite)).not.toContain('zz');
     });
+  });
+});
+
+describe('fix 15: a shape transform that never calls back is given up on after shape.transformTimeout', () => {
+  const NAMES = ['hang.svg', 'ok.svg'];
+  const TIMEOUT = 100;
+  // A run that is stuck for good must fail quickly instead of waiting for the test timeout
+  const GUARD = 1500;
+  const TIMEOUT_MESSAGE = (name, ms = TIMEOUT) => `Skipping "hang.svg" (the "${name}" transform did not call back within ${ms} ms)`;
+
+  /**
+   * @param {number} ms     Time to wait
+   * @returns {Promise<void>}   Promise that resolves after `ms` (real) milliseconds
+   */
+  const sleep = ms => new Promise(resolve => {
+    setTimeout(resolve, ms);
+  });
+
+  /**
+   * Create a spriter that logs into a capturing logger
+   *
+   * @param {Array} transform     shape.transform list
+   * @param {object} [shape]      Further shape options
+   * @returns {{spriter: SVGSpriter, logger: object}}   Spriter and logger
+   */
+  const create = (transform, shape = { transformTimeout: TIMEOUT }) => {
+    const logger = createCapturingLogger();
+    const spriter = new SVGSpriter({ log: logger, shape: { transform, ...shape }, mode: { symbol: true } });
+
+    return { spriter, logger };
+  };
+
+  /**
+   * @param {SVGSpriter} spriter      Spriter
+   */
+  const addAll = spriter => {
+    for (const name of NAMES) {
+      spriter.add(`/base/${name}`, name, SRC);
+    }
+  };
+
+  /**
+   * Check the outcome of a run in which `hang.svg` was given up on
+   *
+   * @param {object} compiled     Result of compileAsync()
+   * @param {object} logger       Capturing logger
+   * @param {string} name         Name of the transform that timed out
+   * @param {number} [ms]         Timeout in the message
+   */
+  const expectHangSkipped = (compiled, logger, name, ms = TIMEOUT) => {
+    const sprite = text(compiled.result.symbol.sprite);
+
+    expect(sprite).toContain('id="ok"');
+    expect(sprite).not.toContain('id="hang"');
+    expect(compiled.data.symbol.shapes.map(shape => shape.name)).toStrictEqual(['ok']);
+    expect(logger.messages('error')).toStrictEqual([TIMEOUT_MESSAGE(name, ms)]);
+  };
+
+  describe('15b: a transform that never calls back', () => {
+    it('skips the shape with one error log, keeps the other one and completes the run', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([(shape, _spriter, callback) => {
+        if (shape.name !== 'hang.svg') {
+          callback();
+        }
+      }]);
+
+      addAll(spriter);
+
+      expectHangSkipped(await withTimeout(spriter.compileAsync(), GUARD), logger, 'custom');
+    });
+
+    it('does the same for an async transform awaiting a promise that never settles', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([async(shape, _spriter, callback) => {
+        if (shape.name === 'hang.svg') {
+          await new Promise(() => {});
+        }
+
+        callback();
+      }]);
+
+      addAll(spriter);
+
+      expectHangSkipped(await withTimeout(spriter.compileAsync(), GUARD), logger, 'custom');
+    });
+
+    it('names the transform that timed out', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([
+        (_shape, _spriter, callback) => callback(),
+        {
+          second: (shape, _spriter, callback) => {
+            if (shape.name !== 'hang.svg') {
+              callback();
+            }
+          }
+        }
+      ]);
+
+      addAll(spriter);
+
+      expectHangSkipped(await withTimeout(spriter.compileAsync(), GUARD), logger, 'second');
+    });
+
+    it('applies to each transform call separately', async() => {
+      expect.hasAssertions();
+
+      // 60 ms + 60 ms: longer than the timeout in total, shorter than it for each call
+      const slow = (_shape, _spriter, callback) => {
+        setTimeout(callback, 60);
+      };
+      const { spriter, logger } = create([slow, { second: slow }]);
+
+      addAll(spriter);
+
+      const { result, data } = await withTimeout(spriter.compileAsync(), GUARD);
+      const sprite = text(result.symbol.sprite);
+
+      expect(sprite).toContain('id="hang"');
+      expect(sprite).toContain('id="ok"');
+      expect(data.symbol.shapes).toHaveLength(2);
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+  });
+
+  describe('15c: a transform that calls back after the timeout', () => {
+    const LATE = 300;
+
+    it('skips the shape and ignores the late callback with a verbose log', async() => {
+      expect.hasAssertions();
+
+      const late = [];
+      const { spriter, logger } = create([(shape, _spriter, callback) => {
+        if (shape.name !== 'hang.svg') {
+          callback();
+          return;
+        }
+
+        late.push(new Promise(resolve => {
+          setTimeout(() => {
+            try {
+              callback();
+              resolve(undefined);
+            } catch (error) {
+              resolve(error);
+            }
+          }, LATE);
+        }));
+      }]);
+      let compiled;
+      let thrown;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync(), GUARD);
+        thrown = await Promise.all(late);
+      });
+
+      expect(surfaced).toStrictEqual([]);
+      expect(thrown).toStrictEqual([undefined]);
+      expectHangSkipped(compiled, logger, 'custom');
+      expect(logger.messages('verbose').filter(message => message.startsWith('Ignoring'))).toStrictEqual([
+        'Ignoring late callback from the "custom" transform of "hang.svg" after the 100 ms timeout'
+      ]);
+
+      // The late callback did not bring the shape back
+      const again = await withTimeout(spriter.compileAsync(), GUARD);
+
+      expect(again.data.symbol.shapes.map(shape => shape.name)).toStrictEqual(['ok']);
+      expect(text(again.result.symbol.sprite)).not.toContain('id="hang"');
+      expect(logger.messages('error')).toHaveLength(1);
+    });
+
+    it('ignores a late rejection with a verbose log and leaves no unhandled rejection', async() => {
+      expect.hasAssertions();
+
+      const late = [];
+      const { spriter, logger } = create([(shape, _spriter, callback) => {
+        if (shape.name !== 'hang.svg') {
+          callback();
+          return undefined;
+        }
+
+        const promise = sleep(LATE).then(() => {
+          throw new Error('late boom');
+        });
+
+        late.push(promise.catch(() => {}));
+
+        return promise;
+      }]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync(), GUARD);
+        await Promise.all(late);
+      });
+
+      expect(surfaced).toStrictEqual([]);
+      expectHangSkipped(compiled, logger, 'custom');
+      expect(logger.messages('verbose').filter(message => message.startsWith('Ignoring'))).toStrictEqual([
+        'Ignoring rejection from the "custom" transform of "hang.svg" after the 100 ms timeout (late boom)'
+      ]);
+    });
+  });
+
+  it('15d: a transform that calls back within the timeout keeps the shape and logs nothing about it', async() => {
+    expect.hasAssertions();
+
+    const { spriter, logger } = create([(_shape, _spriter, callback) => {
+      setTimeout(callback, 50);
+    }]);
+
+    addAll(spriter);
+
+    const { result } = await withTimeout(spriter.compileAsync(), GUARD);
+    const sprite = text(result.symbol.sprite);
+
+    expect(sprite).toContain('id="hang"');
+    expect(sprite).toContain('id="ok"');
+    expect(logger.messages('error')).toStrictEqual([]);
+    expect(logger.messages('verbose').filter(message => /^(?:Ignoring|Skipping)/.test(message))).toStrictEqual([]);
+  });
+
+  it('15e: transformTimeout 0 leaves a transform that never calls back pending', async() => {
+    expect.hasAssertions();
+
+    const pending = [];
+    const { spriter, logger } = create([(shape, _spriter, callback) => {
+      if (shape.name === 'hang.svg') {
+        pending.push(callback);
+      } else {
+        callback();
+      }
+    }], { transformTimeout: 0 });
+    let settled = false;
+
+    addAll(spriter);
+
+    const compiled = spriter.compileAsync();
+    const outcome = compiled.then(() => {
+      settled = true;
+    }, () => {
+      settled = true;
+    });
+
+    await sleep(500);
+
+    expect(pending).toHaveLength(1);
+    expect(settled).toBe(false);
+    expect(logger.messages('error')).toStrictEqual([]);
+
+    // Leave nothing behind: let the transform finish, which completes the run
+    pending[0]();
+    await withTimeout(outcome, GUARD);
+
+    const { result } = await compiled;
+    const sprite = text(result.symbol.sprite);
+
+    expect(settled).toBe(true);
+    expect(sprite).toContain('id="hang"');
+    expect(sprite).toContain('id="ok"');
+    expect(logger.messages('error')).toStrictEqual([]);
+  });
+
+  describe('15f: synchronous transforms create no timer', () => {
+    /**
+     * Run a spriter with the given transforms while `setTimeout()` is watched
+     *
+     * Other code may legitimately call `setTimeout()` (the hang guard of the tests does), so
+     * the delays are filtered: what must not appear is the default timeout of 30000 ms.
+     *
+     * @param {Array} transform     shape.transform list
+     * @returns {Promise<Array<number>>}    Delays `setTimeout()` was called with
+     */
+    const watchedDelays = async transform => {
+      const spy = vi.spyOn(globalThis, 'setTimeout');
+
+      try {
+        const { spriter } = create(transform, {});
+
+        addAll(spriter);
+        await spriter.compileAsync();
+
+        return spy.mock.calls.map(call => call[1]);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it.each([
+      ['svgo', ['svgo']],
+      ['a synchronous custom transform', [(_shape, _spriter, callback) => callback()]]
+    ])('does not call setTimeout() with the default timeout for %s', async(name, transform) => {
+      expect.hasAssertions();
+
+      expect(await watchedDelays(transform)).not.toContain(30000);
+    });
+
+    it('does call it for a transform that has not called back (control for the spy)', async() => {
+      expect.hasAssertions();
+
+      const delays = await watchedDelays([(_shape, _spriter, callback) => {
+        setTimeout(callback, 5);
+      }]);
+
+      expect(delays.filter(delay => delay === 30000)).toHaveLength(NAMES.length);
+    });
+  });
+
+  describe('15g: with fake timers', () => {
+    // The guard needs the real timer function: the fake one would never fire
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+
+    /**
+     * @param {Promise} promise     Promise
+     * @returns {Promise}           Promise that rejects after a real second instead of staying pending
+     */
+    const realGuard = promise => {
+      let timer;
+      const guard = new Promise((resolve, reject) => {
+        timer = realSetTimeout(() => reject(new Error('not settled after the timeout (hang)')), 1000);
+      });
+
+      return Promise.race([promise, guard]).finally(() => realClearTimeout(timer));
+    };
+
+    beforeEach(() => {
+      // Only the timers: the queue's own scheduling stays as it is
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('gives up on a transform after the default 30000 ms', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([(shape, _spriter, callback) => {
+        if (shape.name !== 'hang.svg') {
+          callback();
+        }
+      }], {});
+      let settled = false;
+
+      addAll(spriter);
+
+      const compiled = spriter.compileAsync();
+
+      compiled.then(() => {
+        settled = true;
+      }, () => {
+        settled = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(29999);
+
+      expect(settled).toBe(false);
+      expect(logger.messages('error')).toStrictEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      expectHangSkipped(await realGuard(compiled), logger, 'custom', 30000);
+    });
+
+    it('clears the timer of a transform that called back', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([(_shape, _spriter, callback) => {
+        setTimeout(callback, 50);
+      }], {});
+
+      addAll(spriter);
+
+      const compiled = spriter.compileAsync();
+
+      // Each shape has its own transform timer (30000 ms) next to the 50 ms one
+      expect(vi.getTimerCount()).toBe(NAMES.length * 2);
+
+      await vi.advanceTimersByTimeAsync(50);
+
+      const { data } = await realGuard(compiled);
+
+      expect(data.symbol.shapes).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+  });
+});
+
+describe('fix 16: a failing SVGO transform logs a single error line', () => {
+  const SVGO_SRC = `<svg ${SVG_DECLARATION} width="10" height="10" viewBox="0 0 10 10"><path d="M0 0h10v10z"/></svg>`;
+
+  /**
+   * @param {Array} transform     shape.transform list
+   * @returns {{spriter: SVGSpriter, logger: object}}   Spriter and logger
+   */
+  const create = transform => {
+    const logger = createCapturingLogger();
+    const spriter = new SVGSpriter({ log: logger, shape: { transform }, mode: { symbol: true } });
+
+    return { spriter, logger };
+  };
+
+  it('16c: an SVGO plugin that throws logs one error and one debug line, skips the shape and completes the run', async() => {
+    expect.hasAssertions();
+
+    const { spriter, logger } = create([{
+      svgo: {
+        plugins: [{
+          name: 'boom',
+          fn: () => {
+            throw new Error('boom from plugin');
+          }
+        }]
+      }
+    }]);
+
+    spriter.add('/base/x.svg', 'x.svg', SVGO_SRC);
+
+    const { result, data } = await withTimeout(spriter.compileAsync());
+
+    expect(logger.messages('error')).toStrictEqual(['Skipping "x.svg" (SVGO: boom from plugin)']);
+
+    const optimizing = logger.messages('debug').filter(message => message.includes('Optimizing'));
+
+    expect(optimizing).toHaveLength(1);
+    expect(optimizing[0]).toContain('"x.svg"');
+    expect(optimizing[0]).toContain('boom from plugin');
+    // The other levels do not repeat it
+    for (const level of ['warn', 'info', 'verbose']) {
+      expect(logger.messages(level).filter(message => message.includes('Optimizing'))).toStrictEqual([]);
+    }
+
+    expect(data.symbol.shapes).toStrictEqual([]);
+    expect(text(result.symbol.sprite)).not.toContain('id="x"');
+  });
+
+  it('16d: an exception of the compile callback that surfaces through svgo is rethrown and not logged as an SVGO failure', () => {
+    expect.hasAssertions();
+
+    const pending = [];
+    const { spriter, logger } = create([
+      // Holds the shape until the test lets it go, so that svgo runs (synchronously) inside of that call
+      (_shape, _spriter, callback) => {
+        pending.push(callback);
+      },
+      'svgo'
+    ]);
+    const compileCallback = vi.fn(() => {
+      throw new Error('from the compile callback');
+    });
+
+    spriter.add('/base/x.svg', 'x.svg', SVGO_SRC);
+    spriter.compile(compileCallback);
+
+    expect(compileCallback).not.toHaveBeenCalled();
+
+    // svgo is the running transform when the queue empties: the compile callback runs on top of its stack
+    const error = catchError(() => pending[0]());
+
+    expect(compileCallback).toHaveBeenCalledTimes(1);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe('from the compile callback');
+
+    for (const level of ['error', 'warn', 'info', 'verbose', 'debug']) {
+      expect(logger.messages(level).filter(message => message.includes('Optimizing') || message.includes('SVGO') || message.startsWith('Ignoring') || message.startsWith('Skipping'))).toStrictEqual([]);
+    }
+  });
+});
+
+describe('fix 17: data.<key>.shapes[n].svg keeps the value of its compile run', () => {
+  const SOURCE = `<svg ${SVG_DECLARATION} viewBox="0 0 10 10"><defs><path id="p" d="M0 0h10v10z"/></defs><use href="#p"/></svg>`;
+  const MODES = ['symbol', 'defs', 'stack', 'css', 'view'];
+  const STANDALONE_MODES = ['symbol', 'defs', 'stack'];
+  const NAMES = count => Array.from({ length: count }, (_, index) => `s${String(index + 1).padStart(2, '0')}`);
+  // Namespacing switched on globally, or only in the sprites of the modes
+  const SCENARIOS = [
+    ['namespacing on globally', { svg: {}, mode: Object.fromEntries(MODES.map(mode => [mode, true])) }],
+    ['namespacing off globally, on in every mode', {
+      svg: { namespaceIDs: false, namespaceClassnames: false },
+      mode: Object.fromEntries(MODES.map(mode => [mode, { svg: { namespaceIDs: true } }]))
+    }]
+  ];
+
+  /**
+   * @param {object} setup            Scenario: global `svg` options and `mode` config
+   * @param {number} count            Number of shapes
+   * @param {object} [extra]          Further spriter config
+   * @returns {SVGSpriter}            Spriter with the shapes
+   */
+  const build = (setup, count, extra = {}) => {
+    const spriter = new SVGSpriter({ log: false, svg: setup.svg, shape: { transform: [] }, mode: setup.mode, ...extra });
+
+    for (const name of NAMES(count)) {
+      spriter.add(`/base/${name}.svg`, `${name}.svg`, SOURCE);
+    }
+
+    return spriter;
+  };
+
+  describe.each(SCENARIOS)('17a: 26 shapes, then a 27th, with %s', (when, setup) => {
+    it('keeps the svg of every shape of the first run in the sprite of the first run, in every mode', async() => {
+      expect.hasAssertions();
+
+      const spriter = build(setup, 26);
+      const first = await withTimeout(spriter.compileAsync());
+      const sprites1 = Object.fromEntries(MODES.map(mode => [mode, text(first.result[mode].sprite)]));
+
+      spriter.add('/base/s27.svg', 's27.svg', SOURCE);
+
+      const second = await withTimeout(spriter.compileAsync());
+
+      for (const mode of MODES) {
+        const sprite1 = sprites1[mode];
+        const sprite2 = text(second.result[mode].sprite);
+        const svgs = first.data[mode].shapes.map(shape => shape.svg);
+
+        // The namespace grew from one letter to two
+        expect(sprite1, `${mode}: one-letter namespace in run 1`).toMatch(/id="[a-z]p"/);
+        expect(sprite2, `${mode}: two-letter namespace in run 2`).toMatch(/id="[a-z]{2}p"/);
+        expect(second.data[mode].shapes).toHaveLength(27);
+        expect(svgs, `${mode}: shapes of run 1`).toHaveLength(26);
+        expect(svgs.filter(svg => !sprite1.includes(svg)), `${mode}: svg of run 1 missing from the sprite of run 1`).toStrictEqual([]);
+        expect(svgs.filter(svg => sprite2.includes(svg)), `${mode}: svg of run 1 found in the sprite of run 2`).toStrictEqual([]);
+      }
+    });
+  });
+
+  describe('17b: assigning to svg', () => {
+    /**
+     * @returns {Promise<{first: object, second: object}>}    Two compile runs, 26 and 27 shapes, of all modes
+     */
+    const twoRuns = async() => {
+      const spriter = build(SCENARIOS[0][1], 26);
+      const first = await withTimeout(spriter.compileAsync());
+
+      spriter.add('/base/s27.svg', 's27.svg', SOURCE);
+
+      return { first, second: await withTimeout(spriter.compileAsync()) };
+    };
+
+    it.each(MODES)('makes the getter return the string (%s mode)', async mode => {
+      expect.hasAssertions();
+
+      const { first } = await twoRuns();
+      const shape = first.data[mode].shapes[0];
+
+      shape.svg = '<svg id="assigned"/>';
+
+      expect(shape.svg).toBe('<svg id="assigned"/>');
+    });
+
+    it.each(STANDALONE_MODES)('falls back to the value of its run if an empty string is assigned (%s mode)', async mode => {
+      expect.hasAssertions();
+
+      const { first, second } = await twoRuns();
+      const shape = first.data[mode].shapes[0];
+      const kept = shape.svg;
+
+      shape.svg = '<svg id="assigned"/>';
+      shape.svg = '';
+
+      expect(shape.svg).toBe(kept);
+      expect(text(first.result[mode].sprite)).toContain(kept);
+      expect(text(second.result[mode].sprite)).not.toContain(kept);
+    });
+
+    it.each(['css', 'view'])('falls back to a live serialisation of the shape if an empty string is assigned (%s mode)', async mode => {
+      expect.hasAssertions();
+
+      const { first, second } = await twoRuns();
+      const shape = first.data[mode].shapes[0];
+      const kept = shape.svg;
+
+      expect(kept).toMatch(/id="[a-z]p"/);
+
+      shape.svg = '';
+
+      // Pinned as observed: the getter of these modes memoises through the setter only,
+      // so the fallback follows the current namespace of the shape (the second run's)
+      expect(shape.svg).not.toBe(kept);
+      expect(shape.svg).toMatch(/id="[a-z]{2}p"/);
+      expect(second.data[mode].shapes).toHaveLength(27);
+    });
+
+    it.each(['css', 'view'])('falls back to the same serialisation if nothing changed in between (%s mode)', async mode => {
+      expect.hasAssertions();
+
+      const spriter = build(SCENARIOS[0][1], 26);
+      const { data } = await withTimeout(spriter.compileAsync());
+      const shape = data[mode].shapes[0];
+      const kept = shape.svg;
+
+      shape.svg = '';
+
+      // The layout of a sprite strips the zero-valued x and y of the stored value, the live one has them
+      expect(shape.svg.replaceAll(/ [xy]="0"/g, '')).toBe(kept);
+    });
+  });
+
+  describe('17c: the shape of the data does not change by reading svg', () => {
+    // As observed: standalone modes expose svg as an enumerable, configurable accessor; css and view
+    // define it as a hidden accessor (not enumerable, not configurable), so it is not part of the JSON
+    const EXPECTED = {
+      symbol: { listed: true, enumerable: true, configurable: true },
+      defs: { listed: true, enumerable: true, configurable: true },
+      stack: { listed: true, enumerable: true, configurable: true },
+      css: { listed: false, enumerable: false, configurable: false },
+      view: { listed: false, enumerable: false, configurable: false }
+    };
+
+    /**
+     * @param {object} shape    Data of a shape
+     * @returns {object}        What can be observed from outside of the `svg` property
+     */
+    const describeShape = shape => {
+      const descriptor = Object.getOwnPropertyDescriptor(shape, 'svg');
+
+      return {
+        keys: Object.keys(shape),
+        enumerable: descriptor.enumerable,
+        configurable: descriptor.configurable,
+        json: Object.hasOwn(JSON.parse(JSON.stringify(shape)), 'svg')
+      };
+    };
+
+    it.each(MODES)('keeps keys, descriptor flags and JSON the same (%s mode)', async mode => {
+      expect.hasAssertions();
+
+      const spriter = build(SCENARIOS[0][1], 26);
+      const first = await withTimeout(spriter.compileAsync());
+      const shape = first.data[mode].shapes[3];
+      const before = describeShape(shape);
+
+      spriter.add('/base/s27.svg', 's27.svg', SOURCE);
+      await withTimeout(spriter.compileAsync());
+
+      expect(shape.svg).toMatch(/^<(?:svg|symbol) /);
+
+      const after = describeShape(shape);
+
+      expect(after).toStrictEqual(before);
+      expect(before.keys.includes('svg')).toBe(EXPECTED[mode].listed);
+      expect(before.enumerable).toBe(EXPECTED[mode].enumerable);
+      expect(before.configurable).toBe(EXPECTED[mode].configurable);
+      expect(before.json).toBe(EXPECTED[mode].listed);
+    });
+  });
+
+  describe('17d: the example', () => {
+    it('contains the svg of each shape as it is in the sprite, and each shape is serialised once per mode and run', async() => {
+      expect.hasAssertions();
+
+      const spied = new Set();
+      const spies = [];
+      const sort = (shape1, shape2) => {
+        for (const shape of [shape1, shape2]) {
+          if (!spied.has(shape)) {
+            spied.add(shape);
+            spies.push({ shape, spy: vi.spyOn(shape, '_getSpriteSVG') });
+          }
+        }
+
+        return shape1.id === shape2.id ? 0 : (shape1.id > shape2.id ? 1 : -1);
+      };
+      const spriter = build({ svg: {}, mode: { symbol: { example: true }, defs: { example: true } } }, 26, { shape: { transform: [], sort } });
+
+      /**
+       * @param {object} compiled   Result of compileAsync()
+       * @param {number} count      Expected number of shapes
+       */
+      const check = (compiled, count) => {
+        for (const mode of ['symbol', 'defs']) {
+          const sprite = text(compiled.result[mode].sprite);
+          const example = text(compiled.result[mode].example);
+          const svgs = compiled.data[mode].shapes.map(shape => shape.svg);
+
+          expect(svgs).toHaveLength(count);
+          expect(svgs.filter(svg => !sprite.includes(svg)), `${mode}: svg missing from the sprite`).toStrictEqual([]);
+          expect(svgs.filter(svg => !example.includes(svg)), `${mode}: svg missing from the example`).toStrictEqual([]);
+        }
+
+        expect(spies).toHaveLength(count);
+
+        for (const { shape, spy } of spies) {
+          const configs = spy.mock.calls.map(call => call[0]);
+
+          // One call for each of the two modes, with the svg options of that mode
+          expect(configs, `${shape.name}: calls of _getSpriteSVG()`).toHaveLength(2);
+          expect(new Set(configs).size, `${shape.name}: modes it was serialised for`).toBe(2);
+        }
+      };
+
+      check(await withTimeout(spriter.compileAsync()), 26);
+
+      for (const { spy } of spies) {
+        spy.mockClear();
+      }
+
+      spriter.add('/base/s27.svg', 's27.svg', SOURCE);
+
+      check(await withTimeout(spriter.compileAsync()), 27);
+    });
+  });
+});
+
+describe('fix 18: shape.title and shape.description reference the current document after resetNamespace()', () => {
+  const WITH_METADATA = `<svg ${SVG_DECLARATION} viewBox="0 0 10 10"><title>Source title</title><desc>Source description</desc><defs><path id="p" d="M0 0h10v10z"/></defs><use href="#p"/></svg>`;
+  const NAMES = count => Array.from({ length: count }, (_, index) => `s${String(index + 1).padStart(2, '0')}`);
+
+  it('18c: a captured shape of 26 gets a title that belongs to its document after the 27th shape forced a reset', async() => {
+    expect.hasAssertions();
+
+    const shapes = new Map();
+    const spriter = new SVGSpriter({
+      log: false,
+      shape: {
+        transform: [],
+        sort: (shape1, shape2) => {
+          shapes.set(shape1.id, shape1);
+          shapes.set(shape2.id, shape2);
+
+          return shape1.id === shape2.id ? 0 : (shape1.id > shape2.id ? 1 : -1);
+        }
+      },
+      mode: { symbol: true }
+    });
+
+    for (const name of NAMES(26)) {
+      spriter.add(`/base/${name}.svg`, `${name}.svg`, WITH_METADATA);
+    }
+
+    await withTimeout(spriter.compileAsync());
+
+    const shape = shapes.get('s05');
+    const domBefore = shape.dom;
+    const titleBefore = shape.title;
+
+    expect(shape.title.ownerDocument).toBe(domBefore);
+
+    spriter.add('/base/s27.svg', 's27.svg', WITH_METADATA);
+
+    const { result } = await withTimeout(spriter.compileAsync());
+
+    // The wider namespace re-parsed the document
+    expect(shape.dom).not.toBe(domBefore);
+    expect(shape.title).not.toBe(titleBefore);
+    expect(shape.title.ownerDocument).toBe(shape.dom);
+    expect(shape.description.ownerDocument).toBe(shape.dom);
+    expect(shape.title.textContent).toBe('Source title');
+    expect(shape.description.textContent).toBe('Source description');
+    expect(text(result.symbol.sprite)).toContain('<title>Source title</title>');
   });
 });

@@ -219,7 +219,7 @@ To use a custom callback for transforming a shape's SVG, pass a function with th
 }
 ```
 
-The transformation name (`"custom"` in this case) is of no significance. Call `callback(error)` with an error to skip the shape and log the error, or `callback(false)` to drop the shape without reporting an error; in both cases the remaining transformations are not run for it. A transformation that throws, or returns a promise that rejects, is treated like one calling back with that error. A transformation must always call `callback` exactly once, also when it is an `async` function. Please see `lib/core/shape.js` to learn about what you can do with the shape object.
+The transformation name (`"custom"` in this case) is of no significance. Call `callback(error)` with an error to skip the shape and log the error, or `callback(false)` to drop the shape without reporting an error; in both cases the remaining transformations are not run for it. A transformation that throws, or returns a promise that rejects, is treated like one calling back with that error. A transformation must always call `callback` exactly once, also when it is an `async` function. If it has not called back within `shape.transformTimeout` milliseconds (default `30000`; `0` disables the timeout), the shape is skipped with an error, so a forgotten callback cannot stall the compilation forever. The time is counted per transformation, from the moment it returns. Please see `lib/core/shape.js` to learn about what you can do with the shape object.
 
 
 #### Miscellaneous shape options
@@ -229,6 +229,7 @@ Property         | Type      | Default     | Description                |
 `shape.sort`       | Function    |         | Callback for sorting the list of shapes. The callback's signature is `function(shape1, shape2) { /* ... */ return order; }`. It gets passed two shape objects and is expected to return an integer with `0` meaning both shapes are equal in their position, `1` meaning the first shape should follow the second one, and `-1` the other way round. The default callback simply compares the shapes' `id` values and returns them in alphabetical order, but you may as well implement your own ordering logic. |
 `shape.meta`       | String      |         | Path to a [YAML](https://yaml.org/) file with [meta data to be injected](meta-data.md) into the SVG shapes. |
 `shape.align`      | String      |         | Path to a [YAML](https://yaml.org/) file with [extended alignment settings](shape-alignment.md) for sprites with `"vertical"` or `"horizontal"` layout. |
+`shape.transformTimeout` | Integer    | `30000`     | Time in milliseconds a single [transformation](#shape-transformations) may take to call back before the shape is skipped with an error. `0` disables the timeout. |
 `shape.dest`       | String      |         | Implicit way of calling [`.getShapes()`](api.md#svgspritergetshapes-dest--callback-) during sprite compilation. If given, the `result` of subsequent [`.compile()`](api.md#svgspritercompile-config--callback-) calls will carry an additional `shapes` property, listing the intermediate SVG files as an Array of [vinyl](https://github.com/gulpjs/vinyl) files. The value will be used as the destination directory for the files (relative to the main output directory if not absolute anyway). |
 
 
