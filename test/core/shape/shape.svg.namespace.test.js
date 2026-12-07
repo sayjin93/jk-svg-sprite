@@ -1,9 +1,13 @@
 import { Buffer } from 'node:buffer';
-import xpath from 'xpath';
 import File from 'vinyl';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import SVGShape from '../../../lib/core/shape.js';
 import * as csso from 'csso';
 import NotPermittedError from '../../../lib/core/errors/not-permitted-error.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
 const TEST_SPRITER = {
   config: {
@@ -23,11 +27,53 @@ const TEST_FILE = new File({
   base: '/test_base/',
   cwd: '/'
 });
-vi.mock('xpath');
+
+// `minifyBlock` is a pass-through spy around the real csso, so that tests can
+// assert on its arguments while still observing the real minified output.
+// (`mockReset` in the vitest config clears the implementation before each test,
+// hence it is restored in `beforeEach` below.)
 vi.mock('csso', () => {
   return {
-    minifyBlock: vi.fn().mockReturnValue({ css: '' })
+    minifyBlock: vi.fn()
   };
+});
+
+/**
+ * Wrap a body in an SVG root with the SVG and XLink namespaces declared
+ *
+ * @param {string} body                 SVG content
+ * @param {string} [rootAttributes]     Additional attributes of the root element
+ * @returns {string}                    SVG source
+ */
+const svg = (body, rootAttributes = '') => `<svg xmlns="${SVG_NS}" xmlns:xlink="${XLINK_NS}"${rootAttributes ? ` ${rootAttributes}` : ''}>${body}</svg>`;
+
+/**
+ * @param {object} dom      DOM
+ * @returns {string}        Serialized DOM
+ */
+const serialize = dom => new XMLSerializer().serializeToString(dom);
+
+/**
+ * Return all elements of a DOM in document order
+ *
+ * @param {object} dom      DOM
+ * @returns {Array}         Elements
+ */
+const allElements = dom => [...dom.getElementsByTagName('*')];
+
+/**
+ * Return the first element carrying a given attribute value
+ *
+ * @param {object} dom          DOM
+ * @param {string} name         Attribute name
+ * @param {string} value        Attribute value
+ * @returns {object}            Element
+ */
+const findBy = (dom, name, value) => allElements(dom).find(elem => elem.getAttribute(name) === value);
+
+beforeEach(async() => {
+  const actual = await vi.importActual('csso');
+  vi.mocked(csso.minifyBlock).mockImplementation(actual.minifyBlock);
 });
 
 describe('testing setNamespace()', () => {
@@ -35,15 +81,19 @@ describe('testing setNamespace()', () => {
    * @param {boolean} addNamespaceIds         shape.spriter.config.svg.namespaceIDs
    * @param {boolean} isNamespaced            shape._namespaced
    * @param {boolean} addNamespaceClassnames  shape.spriter.config.svg.namespaceClassnames
+   * @param {string} [svgString]              SVG source to parse into shape.dom
+   * @param {string} [idPrefix]               shape.spriter.config.svg.namespaceIDPrefix
    * @returns {object}                        SVGShape
    */
-  const createShape = (addNamespaceIds, isNamespaced, addNamespaceClassnames) => {
+  const createShape = (addNamespaceIds, isNamespaced, addNamespaceClassnames, svgString = '<svg/>', idPrefix = undefined) => {
     const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
 
     shape.spriter.config.svg.namespaceIDs = addNamespaceIds;
     shape.spriter.config.svg.namespaceClassnames = addNamespaceClassnames;
+    shape.spriter.config.svg.namespaceIDPrefix = idPrefix;
     shape._namespaced = isNamespaced;
-    shape.svg.ready = '<svg/>';
+    shape.dom = new DOMParser().parseFromString(svgString, 'text/xml');
+    shape.svg.ready = svgString;
     return shape;
   };
 
@@ -58,148 +108,306 @@ describe('testing setNamespace()', () => {
     }).toThrow(new NotPermittedError('Shape namespace cannot be set before complementing'));
   });
 
+  it('should not change anything if already namespaced', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(true, true, true, svg('<g id="a" class="c"/><use xlink:href="#a"/>'), 'pre-');
+    const before = serialize(shape.dom);
+
+    shape.setNamespace('123');
+
+    expect(serialize(shape.dom)).toBe(before);
+    expect(shape._namespaced).toBe(true);
+    expect(csso.minifyBlock).not.toHaveBeenCalled();
+  });
+
+  it('should not change anything if shape has no namespaceIds and namespaceClassnames', () => {
+    expect.hasAssertions();
+
+    const shape = createShape(false, false, false, svg('<g id="a" class="c"/><use xlink:href="#a"/><style>#a{fill:red}</style>'), 'pre-');
+    const before = serialize(shape.dom);
+
+    shape.setNamespace('123');
+
+    expect(serialize(shape.dom)).toBe(before);
+    expect(shape._namespaced).toBe(false);
+    expect(csso.minifyBlock).not.toHaveBeenCalled();
+  });
+
   describe('if namespaceIds', () => {
-    it('should call multiple xpath.select and set attributes', () => {
+    it('should prefix every id (root and nested) with namespaceIDPrefix and the namespace', () => {
       expect.hasAssertions();
 
-      const shape = createShape(true, false, false);
-      vi.spyOn(shape, '_replaceIdAndClassnameReferences').mockImplementation().mockReturnValue('');
-      const TEST_NAMESPACE = 'test-namespace';
-      const TEST_ATTR_VALUE = 'id';
+      const shape = createShape(true, false, false, svg('<g id="a"><rect id="b"/></g><circle/>', 'id="root"'), 'pre-');
 
-      const FIRST_ELEMENTS = [{
-        getAttribute: vi.fn().mockReturnValueOnce(TEST_ATTR_VALUE),
-        setAttribute: vi.fn()
-      }];
-      const SECOND_ELEMENTS = [{
-        nodeValue: 'data:'
-      }, {
-        nodeValue: `#${TEST_ATTR_VALUE}`,
-        ownerElement: {
-          setAttribute: vi.fn()
-        }
-      }];
-      const THIRD_ELEMENTS = [{
-        nodeValue: 'data:'
-      }, {
-        nodeValue: `#${TEST_ATTR_VALUE}`,
-        ownerElement: {
-          setAttribute: vi.fn()
-        }
-      }];
-      const FOURTH_ELEMENTS = [{
-        localName: 'TEST local name',
-        ownerElement: {
-          setAttribute: vi.fn()
-        }
-      }];
+      shape.setNamespace('ns-');
 
-      const SIXTH_ELEMENTS = [{
-        ownerElement: { setAttribute: vi.fn() }
-      }];
-      const mockSelect = vi.fn().mockReturnValueOnce(FIRST_ELEMENTS).mockReturnValueOnce(SECOND_ELEMENTS).mockReturnValueOnce(THIRD_ELEMENTS).mockReturnValueOnce(FOURTH_ELEMENTS).mockReturnValue(SIXTH_ELEMENTS);
-
-      // `vi.doMock` cannot retroactively replace an ESM binding the module
-      // under test already imported; the hoisted `vi.mock('csso')` above is
-      // the live mock, so assert against that.
-      const mockMinifyBlock = vi.mocked(csso.minifyBlock);
-      mockMinifyBlock.mockReturnValue({ css: '' });
-
-      vi.spyOn(xpath, 'useNamespaces').mockReturnValueOnce(mockSelect);
-
-      shape.setNamespace(TEST_NAMESPACE);
-
-      expect(mockSelect).toHaveBeenCalledTimes(14);
-      expect(mockSelect.mock.calls[0][0]).toBe('//*[@id]');
-      expect(mockSelect.mock.calls[1][0]).toBe('//@xlink:href');
-      expect(mockSelect.mock.calls[2][0]).toBe('//@href');
-
-      const attributes = ['style', 'fill', 'stroke', 'filter', 'clip-path', 'mask', 'marker-start', 'marker-end', 'marker-mid'];
-
-      for (const [i, ref] of attributes.entries()) {
-        expect(mockSelect.mock.calls[3 + i][0]).toBe(`//@${ref}`);
-      }
-
-      expect(mockSelect.mock.calls[12][0]).toBe('//svg:style');
-      expect(mockSelect.mock.calls[13][0]).toBe('//svg:style');
-
-      expect(FIRST_ELEMENTS[0].setAttribute).toHaveBeenCalledWith('id', `${TEST_NAMESPACE}${TEST_ATTR_VALUE}`);
-      expect(SECOND_ELEMENTS[1].ownerElement.setAttribute).toHaveBeenCalledWith('xlink:href', `#${TEST_NAMESPACE}${TEST_ATTR_VALUE}`);
-      expect(THIRD_ELEMENTS[1].ownerElement.setAttribute).toHaveBeenCalledWith('href', `#${TEST_NAMESPACE}${TEST_ATTR_VALUE}`);
-      expect(FOURTH_ELEMENTS[0].ownerElement.setAttribute).toHaveBeenCalledWith(FOURTH_ELEMENTS[0].localName, '');
+      const root = shape.dom.documentElement;
+      expect(root.getAttribute('id')).toBe('pre-ns-root');
+      expect(findBy(shape.dom, 'id', 'pre-ns-a').localName).toBe('g');
+      expect(findBy(shape.dom, 'id', 'pre-ns-b').localName).toBe('rect');
+      expect(allElements(shape.dom).filter(elem => elem.hasAttribute('id'))).toHaveLength(3);
+      expect(shape.dom.getElementsByTagName('circle')[0].hasAttribute('id')).toBe(false);
       expect(shape._namespaced).toBe(true);
-
-      expect(mockMinifyBlock).toHaveBeenCalledWith('', { restructure: false });
     });
 
-    it('should set aria-labelledby', () => {
+    it('should use an empty prefix if namespaceIDPrefix is not configured', () => {
       expect.hasAssertions();
 
-      const shape = createShape(true, false, false);
-      vi.spyOn(shape, '_replaceIdAndClassnameReferences').mockImplementation();
-      const TEST_ATTR_VALUE = 'id';
-      const TEST_NAMESPACE = 'test-namespace';
+      const shape = createShape(true, false, false, svg('<g id="a"/>', 'id="root"'));
 
-      const FIRST_ELEMENTS = [{
-        getAttribute: vi.fn().mockReturnValueOnce(TEST_ATTR_VALUE),
-        setAttribute: vi.fn()
-      }];
+      shape.setNamespace('ns-');
 
-      vi.spyOn(shape.dom.documentElement, 'hasAttribute').mockImplementation().mockReturnValueOnce(true);
-      vi.spyOn(shape.dom.documentElement, 'getAttribute').mockImplementation().mockReturnValueOnce(`${TEST_ATTR_VALUE} test`);
-      vi.spyOn(shape.dom.documentElement, 'setAttribute').mockImplementation();
-      vi.spyOn(xpath, 'useNamespaces').mockReturnValueOnce(vi.fn().mockReturnValueOnce(FIRST_ELEMENTS).mockReturnValue([]));
+      expect(shape.dom.documentElement.getAttribute('id')).toBe('ns-root');
+      expect(shape.dom.getElementsByTagName('g')[0].getAttribute('id')).toBe('ns-a');
+    });
 
-      shape.setNamespace(TEST_NAMESPACE);
+    it('should not touch classes', () => {
+      expect.hasAssertions();
 
-      expect(shape.dom.documentElement.setAttribute).toHaveBeenCalledWith('aria-labelledby', `${TEST_NAMESPACE}${TEST_ATTR_VALUE} test`);
+      const shape = createShape(true, false, false, svg('<g id="a" class="c d"/>'), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      expect(shape.dom.getElementsByTagName('g')[0].getAttribute('class')).toBe('c d');
+    });
+
+    it('should rewrite xlink:href and href references to known ids, including forward references', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<use id="u1" xlink:href="#a"/><use id="u2" href="#a"/><circle id="a"/>'), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      const u1 = findBy(shape.dom, 'id', 'pre-ns-u1');
+      const u2 = findBy(shape.dom, 'id', 'pre-ns-u2');
+      expect(u1.getAttribute('xlink:href')).toBe('#pre-ns-a');
+      expect(u1.hasAttribute('href')).toBe(false);
+      expect(u2.getAttribute('href')).toBe('#pre-ns-a');
+      expect(u2.hasAttribute('xlink:href')).toBe(false);
+      expect(findBy(shape.dom, 'id', 'pre-ns-a').localName).toBe('circle');
+    });
+
+    it('should keep xlink:href resolvable in the XLink namespace after rewriting', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<circle id="a"/><use id="u" xlink:href="#a"/>'));
+
+      shape.setNamespace('ns-');
+
+      const use = findBy(shape.dom, 'id', 'ns-u');
+      expect(use.getAttribute('xlink:href')).toBe('#ns-a');
+      expect(serialize(shape.dom)).toContain('xlink:href="#ns-a"');
+    });
+
+    it('should leave data: URIs and references to unknown ids untouched', () => {
+      expect.hasAssertions();
+
+      const dataUri = 'data:image/png;base64,iVBORw0KGgo=';
+      const shape = createShape(true, false, false, svg(`<circle id="a"/><image id="i1" xlink:href="${dataUri}"/><image id="i2" href="${dataUri}"/><use id="u1" xlink:href="#unknown"/><use id="u2" href="#unknown"/><use id="u3" href="http://example.com/x.svg#a"/>`), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      expect(findBy(shape.dom, 'id', 'pre-ns-i1').getAttribute('xlink:href')).toBe(dataUri);
+      expect(findBy(shape.dom, 'id', 'pre-ns-i2').getAttribute('href')).toBe(dataUri);
+      expect(findBy(shape.dom, 'id', 'pre-ns-u1').getAttribute('xlink:href')).toBe('#unknown');
+      expect(findBy(shape.dom, 'id', 'pre-ns-u2').getAttribute('href')).toBe('#unknown');
+      expect(findBy(shape.dom, 'id', 'pre-ns-u3').getAttribute('href')).toBe('http://example.com/x.svg#a');
+    });
+
+    it('should detect an XLink href written with a non-xlink prefix bound to the XLink namespace', () => {
+      expect.hasAssertions();
+
+      const source = `<svg xmlns="${SVG_NS}" xmlns:x="${XLINK_NS}"><circle id="a"/><use id="u" x:href="#a"/></svg>`;
+      const shape = createShape(true, false, false, source);
+
+      shape.setNamespace('ns-');
+
+      // Current behaviour: the code calls `setAttribute('xlink:href', ...)`, which does
+      // not replace the `x:href` attribute but adds a second, unbound `xlink:href` one.
+      const use = findBy(shape.dom, 'id', 'ns-u');
+      expect(use.getAttribute('xlink:href')).toBe('#ns-a');
+      expect(use.getAttribute('x:href')).toBe('#a');
+      expect(serialize(shape.dom)).toContain('<use id="ns-u" x:href="#a" xlink:href="#ns-a"/>');
+      expect(shape._namespaced).toBe(true);
+    });
+
+    it.each(['style', 'fill', 'stroke', 'filter', 'clip-path', 'mask', 'marker-start', 'marker-end', 'marker-mid'])('should rewrite url(#a) in the %s attribute', attribute => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg(`<g id="a"/><rect id="r" ${attribute}="url(#a)"/><rect id="s" ${attribute}="url(#unknown)"/><rect id="t" ${attribute}="none"/>`), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      expect(findBy(shape.dom, 'id', 'pre-ns-r').getAttribute(attribute)).toBe('url(#pre-ns-a)');
+      expect(findBy(shape.dom, 'id', 'pre-ns-s').getAttribute(attribute)).toBe('url(#unknown)');
+      expect(findBy(shape.dom, 'id', 'pre-ns-t').getAttribute(attribute)).toBe('none');
+    });
+
+    it('should rewrite url(#a) references that appear before the definition', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<rect id="r" fill="url( \'#a\' )"/><linearGradient id="a"/>'));
+
+      shape.setNamespace('ns-');
+
+      expect(findBy(shape.dom, 'id', 'ns-r').getAttribute('fill')).toBe('url(#ns-a)');
+    });
+
+    it('should replace known ids in aria-labelledby of the root and keep unknown tokens', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<title id="t">T</title><desc id="d">D</desc>', 'aria-labelledby="t d other"'), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      expect(shape.dom.documentElement.getAttribute('aria-labelledby')).toBe('pre-ns-t pre-ns-d other');
+    });
+
+    it('should not add aria-labelledby if the root has none', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<title id="t">T</title>'));
+
+      shape.setNamespace('ns-');
+
+      expect(shape.dom.documentElement.hasAttribute('aria-labelledby')).toBe(false);
+    });
+
+    it('should not match attribute names case-insensitively', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<rect ID="a"/><use href="#a"/>'), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      const rect = shape.dom.getElementsByTagName('rect')[0];
+      expect(rect.hasAttribute('id')).toBe(false);
+      expect(rect.getAttribute('ID')).toBe('a');
+      expect(shape.dom.getElementsByTagName('use')[0].getAttribute('href')).toBe('#a');
+      expect(shape._namespaced).toBe(true);
+    });
+
+    it('should rewrite #a selectors and url(#a) in <style> and pass the result to minifyBlock', () => {
+      expect.hasAssertions();
+
+      const css = '#a{fill:url(#b)}#b{stroke:red}.c{fill:red}';
+      const shape = createShape(true, false, false, svg(`<g id="a"/><g id="b"/><style>${css}</style>`), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      expect(csso.minifyBlock).toHaveBeenCalledTimes(1);
+      expect(csso.minifyBlock).toHaveBeenCalledWith('#pre-ns-a{fill:url(#pre-ns-b)}#pre-ns-b{stroke:red}.c{fill:red}', { restructure: false });
+      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('#pre-ns-a{fill:url(#pre-ns-b)}#pre-ns-b{stroke:red}.c{fill:red}');
+    });
+
+    it('should set the <style> content to the minified css', () => {
+      expect.hasAssertions();
+
+      vi.mocked(csso.minifyBlock).mockReturnValue({ css: '/*minified*/' });
+      const shape = createShape(true, false, false, svg('<g id="a"/><style>#a{fill:red}</style>'));
+
+      shape.setNamespace('ns-');
+
+      expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('/*minified*/');
+    });
+
+    it('should namespace a <style> element in a document without ids to substitute', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, false, svg('<style>.c{fill:red}</style>'));
+
+      shape.setNamespace('ns-');
+
+      expect(csso.minifyBlock).toHaveBeenCalledWith('.c{fill:red}', { restructure: false });
     });
   });
 
   describe('with namespaceClassnames', () => {
-    it('should call xpath.select with //*[@class]', () => {
+    it('should prefix every class token with the namespace, collapse spaces and leave ids alone', () => {
       expect.hasAssertions();
 
-      const shape = createShape(false, false, true);
-      vi.spyOn(shape, '_replaceIdAndClassnameReferences').mockImplementation();
-      const TEST_ELEMENTS = [{
-        getAttribute: vi.fn().mockReturnValueOnce('1 2 3 4 5  6 '),
-        setAttribute: vi.fn()
-      }];
-      const TEST_NAMESPACE = 'ns';
+      const shape = createShape(false, false, true, svg('<g id="a" class="1 2 3 4 5  6 "/><rect id="b" class="x"/>', 'class="root"'), 'pre-');
 
-      const mockSelect = vi.fn().mockReturnValueOnce(TEST_ELEMENTS).mockReturnValueOnce([]);
+      shape.setNamespace('ns');
 
-      vi.spyOn(xpath, 'useNamespaces').mockReturnValueOnce(mockSelect);
-
-      shape.setNamespace(TEST_NAMESPACE);
-
-      expect(mockSelect).toHaveBeenCalledWith('//*[@class]', shape.dom);
-      expect(TEST_ELEMENTS[0].setAttribute).toHaveBeenCalledWith('class', `${TEST_NAMESPACE}1 ${TEST_NAMESPACE}2 ${TEST_NAMESPACE}3 ${TEST_NAMESPACE}4 ${TEST_NAMESPACE}5 ${TEST_NAMESPACE}6`);
+      expect(shape.dom.getElementsByTagName('g')[0].getAttribute('class')).toBe('ns1 ns2 ns3 ns4 ns5 ns6');
+      expect(shape.dom.getElementsByTagName('rect')[0].getAttribute('class')).toBe('nsx');
+      expect(shape.dom.documentElement.getAttribute('class')).toBe('nsroot');
+      expect(shape.dom.getElementsByTagName('g')[0].getAttribute('id')).toBe('a');
+      expect(shape.dom.getElementsByTagName('rect')[0].getAttribute('id')).toBe('b');
       expect(shape._namespaced).toBe(true);
+    });
+
+    it('should not touch references to ids', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(false, false, true, svg('<g id="a" class="c"/><use xlink:href="#a"/><rect fill="url(#a)"/>', 'aria-labelledby="a"'));
+
+      shape.setNamespace('ns-');
+
+      expect(shape.dom.getElementsByTagName('use')[0].getAttribute('xlink:href')).toBe('#a');
+      expect(shape.dom.getElementsByTagName('rect')[0].getAttribute('fill')).toBe('url(#a)');
+      expect(shape.dom.documentElement.getAttribute('aria-labelledby')).toBe('a');
+    });
+
+    it('should rewrite .c selectors in <style> and leave #a selectors alone', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(false, false, true, svg('<g id="a" class="c"/><style>.c{fill:red}#a{stroke:url(#a)}</style>'), 'pre-');
+
+      shape.setNamespace('ns-');
+
+      expect(csso.minifyBlock).toHaveBeenCalledTimes(1);
+      expect(csso.minifyBlock).toHaveBeenCalledWith('.ns-c{fill:red}#a{stroke:url(#a)}', { restructure: false });
     });
   });
 
-  it('should not call anything if already namespaced', () => {
-    expect.hasAssertions();
+  describe('with namespaceIds and namespaceClassnames', () => {
+    it('should rewrite both ids and classes, including in <style>', () => {
+      expect.hasAssertions();
 
-    const shape = createShape(true, true, true);
-    vi.spyOn(xpath, 'useNamespaces');
+      const shape = createShape(true, false, true, svg('<g id="a" class="c"/><style>#a.c{fill:red}</style>'), 'pre-');
 
-    shape.setNamespace('123');
+      shape.setNamespace('ns-');
 
-    expect(xpath.useNamespaces).not.toHaveBeenCalled();
+      const g = shape.dom.getElementsByTagName('g')[0];
+      expect(g.getAttribute('id')).toBe('pre-ns-a');
+      expect(g.getAttribute('class')).toBe('ns-c');
+      expect(csso.minifyBlock).toHaveBeenCalledWith('#pre-ns-a.ns-c{fill:red}', { restructure: false });
+    });
   });
 
-  it('should not call anything if shape has no namespaceIds and namespaceClassnames', () => {
-    expect.hasAssertions();
+  describe('with elements outside the SVG namespace', () => {
+    const foreign = svg(`<g id="a" class="c"/><style>#a{fill:red}</style><foreignObject><div xmlns="${XHTML_NS}" id="h" class="k"><style>#a{color:red}</style></div></foreignObject>`);
 
-    const shape = createShape(false, false, false);
-    vi.spyOn(xpath, 'useNamespaces');
+    it('should not touch a <style> element that is not in the SVG namespace', () => {
+      expect.hasAssertions();
 
-    shape.setNamespace('123');
+      const shape = createShape(true, false, true, foreign, 'pre-');
 
-    expect(xpath.useNamespaces).not.toHaveBeenCalled();
+      shape.setNamespace('ns-');
+
+      const styles = shape.dom.getElementsByTagName('style');
+      expect(styles).toHaveLength(2);
+      expect(styles[0].namespaceURI).toBe(SVG_NS);
+      expect(styles[1].namespaceURI).toBe(XHTML_NS);
+      expect(styles[1].textContent).toBe('#a{color:red}');
+      expect(csso.minifyBlock).toHaveBeenCalledTimes(1);
+      expect(csso.minifyBlock).toHaveBeenCalledWith('#pre-ns-a{fill:red}', { restructure: false });
+    });
+
+    it('should namespace id and class of an element in a foreign namespace', () => {
+      expect.hasAssertions();
+
+      const shape = createShape(true, false, true, foreign, 'pre-');
+
+      shape.setNamespace('ns-');
+
+      const div = shape.dom.getElementsByTagNameNS(XHTML_NS, 'div')[0];
+      expect(div.getAttribute('id')).toBe('pre-ns-h');
+      expect(div.getAttribute('class')).toBe('ns-k');
+    });
   });
 });
 

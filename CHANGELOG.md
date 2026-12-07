@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Changed
+
+* ID and class name namespacing now walks each shape's DOM once instead of running XPath
+  queries. Sprites built from large, unoptimized SVGs compile about five times faster; the
+  output is unchanged.
+* Attribute names are matched case-sensitively while namespacing. An attribute such as `ID="a"`
+  was previously treated as an `id` and rewritten to a broken value; it is now left alone.
+
+### Maintenance
+
+* Removed the `xpath` dependency.
+
 ## 1.0.3 — 2026-12-07
 
 ### Maintenance
