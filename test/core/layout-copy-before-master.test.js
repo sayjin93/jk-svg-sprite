@@ -9,7 +9,9 @@
  * Each runs for css and view, vertical and horizontal, with SVGO on and off. Before the fix, the compile
  * threw `TypeError: Cannot read properties of undefined (reading 'x')` (or `'y'`).
  *
- * Out of scope here: the primary-axis offset of a `<use>` whose copy is not at position 0 is not pinned (see the report).
+ * The offset of the `<use>` of a copy is its position minus the position of its master on both axes (a `<use>` adds its
+ * x/y to those of the nested master SVG), so the offset on the layout axis is pinned for every copy as well. The
+ * relation to the positions of the cells is tested in layout-copy-position.test.js.
  */
 
 import path from 'node:path';
@@ -50,11 +52,15 @@ const SCENARIOS = {
         ['weather-storm~hover', null, svgo ? -236 : -237, 0]
       ]
     },
-    // [master id, copy id, x attribute of the <use>, y attribute of the <use>] for the axis that is not the layout axis
-    // (the axis of the layout is not compared, see the header)
+    // [master id, copy id, attribute of the <use>] for the axis that is not the layout axis
     secondary: {
       vertical: [['weather-clear', 'weather-clear-end', null], ['weather-storm', 'weather-storm-end', null], ['weather-storm~hover', 'weather-storm-end~hover', '4']],
       horizontal: [['weather-clear', 'weather-clear-end', '1'], ['weather-storm', 'weather-storm-end', '1'], ['weather-storm~hover', 'weather-storm-end~hover', null]]
+    },
+    // [copy id, attribute of the <use> on the layout axis]: master position - copy position (the master sorts after the copy of the state shape)
+    primary: {
+      vertical: () => [['weather-clear-end', '48'], ['weather-storm-end', '48'], ['weather-storm-end~hover', '-49']],
+      horizontal: svgo => [['weather-clear-end', '48'], ['weather-storm-end', '48'], ['weather-storm-end~hover', svgo ? '-44' : '-45']]
     }
   },
   template: {
@@ -78,6 +84,10 @@ const SCENARIOS = {
     secondary: {
       vertical: [['weather-clear', 'a-weather-clear', null], ['weather-storm', 'a-weather-storm', null]],
       horizontal: [['weather-clear', 'a-weather-clear', null], ['weather-storm', 'a-weather-storm', null]]
+    },
+    primary: {
+      vertical: () => [['a-weather-clear', '-96'], ['a-weather-storm', '-96']],
+      horizontal: () => [['a-weather-clear', '-96'], ['a-weather-storm', '-96']]
     },
     // The first copy is at 0, the master at 96: the zero position is reworked relative to the master
     first: { vertical: ['a-weather-clear', 'y', '-96'], horizontal: ['a-weather-clear', 'x', '-96'] }
@@ -103,6 +113,10 @@ const SCENARIOS = {
     secondary: {
       vertical: [['weather-storm', 'weather-storm-end', null], ['weather-clear', 'weather-clear-end', null]],
       horizontal: [['weather-storm', 'weather-storm-end', null], ['weather-clear', 'weather-clear-end', null]]
+    },
+    primary: {
+      vertical: () => [['weather-storm-end', '-48'], ['weather-clear-end', '-48']],
+      horizontal: () => [['weather-storm-end', '-48'], ['weather-clear-end', '-48']]
     },
     first: { vertical: ['weather-storm-end', 'y', '-48'], horizontal: ['weather-storm-end', 'x', '-48'] }
   }
@@ -190,6 +204,15 @@ describe('css and view sprites with displaced copies that sort before their mast
       expect(use[layout === 'vertical' ? 'x' : 'y']).toBe(offset);
     }
 
+    // The offset on the layout axis of every copy: master position - copy position
+    const layoutAxis = layout === 'vertical' ? 'y' : 'x';
+    expect(scenario.primary[layout](svgo)).toHaveLength(copies.length);
+    for (const [copy, offset] of scenario.primary[layout](svgo)) {
+      const master = data.shapes.find(shape => shape.name === copy).master;
+      const use = uses.find(candidate => candidate.href === `#${master}${suffix}` && (key === 'view' || candidate.id === copy));
+      expect(use[layoutAxis], `${copy}: ${layoutAxis} of the <use>`).toBe(offset);
+    }
+
     // A copy at position 0 is reworked relative to a master that sorts after it
     if (scenario.first) {
       const [copy, axis, value] = scenario.first[layout];
@@ -204,7 +227,7 @@ describe('css and view sprites with displaced copies that sort before their mast
 
     const { sprite, data } = await compile('css', 'vertical', true, SCENARIOS.state);
 
-    expect(sprite).toContain('<use xlink:href="#weather-storm~hover" id="weather-storm-end~hover" x="4" y="192"/>');
+    expect(sprite).toContain('<use xlink:href="#weather-storm~hover" id="weather-storm-end~hover" x="4" y="-49"/>');
     expect(data.shapes.find(shape => shape.name === 'weather-storm-end~hover').master).toBe('weather-storm~hover');
   }, 60_000);
 

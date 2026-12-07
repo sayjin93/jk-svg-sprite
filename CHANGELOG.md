@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* Displaced shape copies in «css» and «view» sprites with a `"vertical"` or `"horizontal"`
+  layout are now drawn where the stylesheet says they are. A copy was drawn too far along the
+  sprite, by the position of the shape it copies, unless one of the two was the first shape in
+  the sprite. Such sprites showed an empty area for the copy and painted it outside its place.
+  Only the `x` and `y` attributes of the copies' `<use>` elements change; positions in the
+  stylesheets and in the templating data are the same as before.
+
 ## 1.5.1 — 2026-12-07
 
 ### Fixed
