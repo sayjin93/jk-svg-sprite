@@ -9,11 +9,14 @@
  * 6. a shape transform calling back with `false` drops the shape instead of hanging the run (index.js, queue.js)
  * 7. a per-mode `svg.transform` takes a function or an array and replaces the global list (config.js, layouter.js)
  * 8. defs/symbol/stack sprites know their mode key (mode/standalone.js)
+ * 9. a shape transform that throws, rejects, or calls back more than once no longer crashes or hangs the run (index.js)
+ * 10. sprites of different modes that resolve to the same path are reported (index.js)
+ * 11. per-mode `svg.namespaceIDs`, `namespaceClassnames`, `namespaceIDPrefix` and `precision` take effect (shape.js, mode/*.js)
  */
 
 import path from 'node:path';
 import { format } from 'node:util';
-import { DOMParser } from '@xmldom/xmldom';
+import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import SVGSpriter from '../../lib/index.js';
 import { addFixtureFiles } from '../helpers/add-files.js';
 import { paths } from '../helpers/constants.js';
@@ -1093,5 +1096,1128 @@ describe('fix 8: defs, symbol and stack sprites know their mode key', () => {
     expect(data.myView.mode).toBe('view');
     expect(path.basename(result.myCss.example.path)).toBe('sprite.myCss.html');
     expect(path.basename(result.myView.example.path)).toBe('sprite.myView.html');
+  });
+});
+
+describe('fix 9: a shape transform that misbehaves neither crashes nor hangs the run', () => {
+  const NAMES = ['bad.svg', 'good.svg'];
+
+  /**
+   * Create a spriter that logs into a capturing logger
+   *
+   * @param {Array} transform     shape.transform list
+   * @param {object} [config]     Further spriter config
+   * @returns {{spriter: SVGSpriter, logger: object}}   Spriter and logger
+   */
+  const create = (transform, config = {}) => {
+    const logger = createCapturingLogger();
+    const spriter = new SVGSpriter({ log: logger, shape: { transform }, mode: { symbol: true }, ...config });
+
+    return { spriter, logger };
+  };
+
+  /**
+   * Add the shapes of this block, expecting that adding does not throw
+   *
+   * @param {SVGSpriter} spriter      Spriter
+   * @param {Array<string>} names     Shape names
+   */
+  const addAll = (spriter, names = NAMES) => {
+    expect(() => {
+      for (const name of names) {
+        spriter.add(`/base/${name}`, name, SRC);
+      }
+    }).not.toThrow();
+  };
+
+  /**
+   * Run a function, then watch for a moment for exceptions and rejections nobody handled
+   *
+   * The probes are added next to the handlers of the test runner and removed again afterwards.
+   *
+   * @param {Function} fn       Function (may be asynchronous)
+   * @returns {Promise<Array>}  Everything that surfaced as an uncaught exception or unhandled rejection
+   */
+  const collectProcessErrors = async fn => {
+    const surfaced = [];
+    const probe = error => {
+      surfaced.push(error);
+    };
+
+    process.on('uncaughtException', probe);
+    process.on('unhandledRejection', probe);
+
+    try {
+      await fn();
+      // Late callbacks, timers and rejections get a chance to surface
+      await new Promise(resolve => {
+        setTimeout(resolve, 40);
+      });
+    } finally {
+      process.off('uncaughtException', probe);
+      process.off('unhandledRejection', probe);
+    }
+
+    return surfaced;
+  };
+
+  it('9a: extra values passed to a callback do not shift the arguments of the next transform', async() => {
+    expect.hasAssertions();
+
+    const thirdArguments = [];
+    const { spriter, logger } = create([
+      (_shape, _spriter, callback) => callback(null, 'extra', 42),
+      (_shape, _spriter, callback) => {
+        thirdArguments.push(typeof callback);
+        callback();
+      }
+    ]);
+
+    addAll(spriter);
+
+    const { result } = await withTimeout(spriter.compileAsync());
+    const sprite = text(result.symbol.sprite);
+
+    expect(thirdArguments).toStrictEqual(['function', 'function']);
+    expect(sprite).toContain('id="bad"');
+    expect(sprite).toContain('id="good"');
+    expect(logger.messages('error')).toStrictEqual([]);
+  });
+
+  describe('9b: a transform that throws synchronously', () => {
+    const throwingFor = (name, value) => (shape, _spriter, callback) => {
+      if (shape.name === name) {
+        throw value;
+      }
+
+      callback();
+    };
+
+    it('skips only that shape, logs one error and neither throws from add() nor hangs compileAsync()', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([throwingFor('bad.svg', new Error('kaboom'))]);
+
+      addAll(spriter);
+
+      const { result, data } = await withTimeout(spriter.compileAsync());
+      const sprite = text(result.symbol.sprite);
+
+      expect(sprite).toContain('id="good"');
+      expect(sprite).not.toContain('id="bad"');
+      expect(data.symbol.shapes.map(shape => shape.name)).toStrictEqual(['good']);
+      expect(logger.messages('error')).toStrictEqual(['Skipping "bad.svg" (kaboom)']);
+    });
+
+    it('does the same for the callback form of compile()', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([throwingFor('bad.svg', new Error('kaboom'))]);
+
+      addAll(spriter);
+
+      const { error, result } = await withTimeout(new Promise(resolve => {
+        spriter.compile((compileError, compileResult) => resolve({ error: compileError, result: compileResult }));
+      }));
+
+      expect(error).toBeNull();
+      expect(text(result.symbol.sprite)).toContain('id="good"');
+      expect(logger.messages('error')).toStrictEqual(['Skipping "bad.svg" (kaboom)']);
+    });
+
+    it('is caught after an earlier asynchronous transform too: no uncaught exception, no hang', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([
+        (_shape, _spriter, callback) => {
+          setTimeout(() => callback(null), 5);
+        },
+        throwingFor('bad.svg', new Error('late kaboom'))
+      ]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync());
+      });
+      const sprite = text(compiled.result.symbol.sprite);
+
+      expect(surfaced).toStrictEqual([]);
+      expect(sprite).toContain('id="good"');
+      expect(sprite).not.toContain('id="bad"');
+      expect(logger.messages('error')).toStrictEqual(['Skipping "bad.svg" (late kaboom)']);
+    });
+
+    it('treats `throw undefined` as a failure with a message of its own', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([throwingFor('bad.svg', undefined)]);
+
+      addAll(spriter);
+
+      const { result } = await withTimeout(spriter.compileAsync());
+      const sprite = text(result.symbol.sprite);
+
+      expect(sprite).toContain('id="good"');
+      expect(sprite).not.toContain('id="bad"');
+      expect(logger.messages('error')).toStrictEqual(['Skipping "bad.svg" (Transform failed with undefined)']);
+    });
+  });
+
+  describe('9c: the svgo transform with an option that makes it throw outside of its own try/catch', () => {
+    it('skips the shapes with an error log and completes the run', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([{ svgo: { plugins: {} } }], { svg: { xmlDeclaration: false } });
+
+      addAll(spriter);
+
+      const { result, data } = await withTimeout(spriter.compileAsync());
+
+      expect(text(result.symbol.sprite)).not.toContain('<symbol');
+      expect(data.symbol.shapes).toStrictEqual([]);
+      expect(logger.messages('error')).toHaveLength(2);
+      expect(logger.messages('error')[0]).toMatch(/^Skipping "bad\.svg" \(.+\)$/);
+      expect(logger.messages('error')[1]).toMatch(/^Skipping "good\.svg" \(.+\)$/);
+    });
+  });
+
+  describe.each([
+    ['a function', transform => transform],
+    ['a { custom } object', transform => ({ custom: transform })]
+  ])('9d: a callback called more than once, transform given as %s', (form, wrap) => {
+    const REPEATED = name => `Ignoring repeated callback from the "custom" transform of "${name}"`;
+
+    it('ignores the repeated synchronous call', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([wrap((_shape, _spriter, callback) => {
+        callback();
+        callback();
+      })]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync());
+      });
+      const sprite = text(compiled.result.symbol.sprite);
+
+      expect(surfaced).toStrictEqual([]);
+      expect(sprite).toContain('id="bad"');
+      expect(sprite).toContain('id="good"');
+      expect(logger.messages('verbose')).toContain(REPEATED('bad.svg'));
+      expect(logger.messages('verbose')).toContain(REPEATED('good.svg'));
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+
+    it('ignores the repeated call that comes later through a timer', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([wrap((_shape, _spriter, callback) => {
+        callback();
+        setTimeout(callback, 5);
+      })]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync());
+      });
+      const sprite = text(compiled.result.symbol.sprite);
+
+      expect(surfaced).toStrictEqual([]);
+      expect(sprite).toContain('id="bad"');
+      expect(sprite).toContain('id="good"');
+      expect(logger.messages('verbose')).toContain(REPEATED('bad.svg'));
+      expect(logger.messages('verbose')).toContain(REPEATED('good.svg'));
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+  });
+
+  it('9d: a repeated call carrying an error does not skip the shape either', async() => {
+    expect.hasAssertions();
+
+    const { spriter, logger } = create([(_shape, _spriter, callback) => {
+      callback();
+      callback(new Error('too late'));
+    }]);
+
+    addAll(spriter);
+
+    const { result } = await withTimeout(spriter.compileAsync());
+    const sprite = text(result.symbol.sprite);
+
+    expect(sprite).toContain('id="bad"');
+    expect(sprite).toContain('id="good"');
+    expect(logger.messages('verbose').filter(message => message.startsWith('Ignoring repeated callback from the "custom" transform of "bad.svg"'))).toHaveLength(1);
+    expect(logger.messages('error')).toStrictEqual([]);
+  });
+
+  describe('9e: an asynchronous transform that rejects', () => {
+    it('before calling back: skips the shape with an error log and leaves no unhandled rejection', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([async(shape, _spriter, callback) => {
+        await Promise.resolve();
+
+        if (shape.name === 'bad.svg') {
+          throw new Error('async boom');
+        }
+
+        callback();
+      }]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync());
+      });
+      const sprite = text(compiled.result.symbol.sprite);
+
+      expect(surfaced).toStrictEqual([]);
+      expect(sprite).toContain('id="good"');
+      expect(sprite).not.toContain('id="bad"');
+      expect(logger.messages('error')).toStrictEqual(['Skipping "bad.svg" (async boom)']);
+    });
+
+    it('after calling back: keeps the shapes, logs at verbose level and leaves no unhandled rejection', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([async(_shape, _spriter, callback) => {
+        callback();
+        await Promise.resolve();
+        throw new Error('too late');
+      }]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync());
+      });
+      const sprite = text(compiled.result.symbol.sprite);
+      const ignored = logger.messages('verbose').filter(message => message.startsWith('Ignoring rejection from'));
+
+      expect(surfaced).toStrictEqual([]);
+      expect(sprite).toContain('id="bad"');
+      expect(sprite).toContain('id="good"');
+      expect(ignored).toHaveLength(2);
+      expect(ignored[0]).toMatch(/^Ignoring rejection from the "custom" transform of "(?:bad|good)\.svg"/);
+      expect(ignored[0]).toContain('too late');
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+
+    it('without a value: fails with a message of its own', async() => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([(shape, _spriter, callback) => {
+        if (shape.name === 'bad.svg') {
+          return Promise.reject();
+        }
+
+        callback();
+      }]);
+      let compiled;
+
+      const surfaced = await collectProcessErrors(async() => {
+        addAll(spriter);
+        compiled = await withTimeout(spriter.compileAsync());
+      });
+      const sprite = text(compiled.result.symbol.sprite);
+
+      expect(surfaced).toStrictEqual([]);
+      expect(sprite).toContain('id="good"');
+      expect(sprite).not.toContain('id="bad"');
+      expect(logger.messages('error')).toStrictEqual(['Skipping "bad.svg" (Transform failed with undefined)']);
+    });
+  });
+
+  describe('9f: exceptions that do not belong to the transform are not swallowed', () => {
+    it('a transform that calls back and then throws synchronously still throws from add()', () => {
+      expect.hasAssertions();
+
+      const { spriter, logger } = create([(_shape, _spriter, callback) => {
+        callback();
+        throw new Error('after the callback');
+      }]);
+
+      const error = catchError(() => spriter.add('/base/bad.svg', 'bad.svg', SRC));
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toBe('after the callback');
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+
+    it('an exception of the compile callback is rethrown and not reported as a transform error', () => {
+      expect.hasAssertions();
+
+      const pending = [];
+      const { spriter, logger } = create([(_shape, _spriter, callback) => {
+        pending.push(callback);
+      }]);
+      const compileCallback = vi.fn(() => {
+        throw new Error('from the compile callback');
+      });
+
+      addAll(spriter);
+      spriter.compile(compileCallback);
+
+      // The last transform to finish completes the run, so the callback runs on top of its stack
+      const error = catchError(() => {
+        for (const callback of pending) {
+          callback();
+        }
+      });
+
+      expect(compileCallback).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(Error);
+      expect(error.message).toBe('from the compile callback');
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+  });
+});
+
+describe('fix 10: sprites that resolve to the same path are reported', () => {
+  const HINT_SPRITE = 'set a different "dest" or "sprite" for one of them';
+  const dest = path.join(paths.tmp, 'collisions');
+  const SPRITE_PATH = path.join('symbol', 'svg', 'sprite.symbol.svg');
+
+  /**
+   * Compile a single shape with the given config (nothing gets written)
+   *
+   * @param {object} config     Spriter config
+   * @returns {Promise<{logger: object, error: Error|null, result: object, data: object}>}   Logger and compile outcome
+   */
+  const run = async config => {
+    const logger = createCapturingLogger();
+    const spriter = new SVGSpriter({ log: logger, dest, ...config });
+
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const outcome = await withTimeout(new Promise(resolve => {
+      spriter.compile((error, result, data) => resolve({ error, result, data }));
+    }));
+
+    return { logger, ...outcome };
+  };
+
+  describe('10a: two modes of the same type with default paths', () => {
+    const modes = () => ({ symbol: true, symbolInline: { mode: 'symbol', inline: true } });
+
+    it('logs exactly one error naming both keys, the sprite path and what to change', async() => {
+      expect.hasAssertions();
+
+      const { logger } = await run({ mode: modes() });
+      const errors = logger.messages('error');
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('«symbol»');
+      expect(errors[0]).toContain('«symbolInline»');
+      expect(errors[0]).toContain(`"${SPRITE_PATH}"`);
+      expect(errors[0]).toContain(HINT_SPRITE);
+      expect(errors[0]).toBe(`Sprites «symbol» and «symbolInline» both produce "${SPRITE_PATH}"; ${HINT_SPRITE}`);
+    });
+
+    it('leaves the compile result alone: both keys are there and the callback gets no error', async() => {
+      expect.hasAssertions();
+
+      const { error, result, data } = await run({ mode: modes() });
+
+      expect(error).toBeNull();
+      expect(Object.keys(result).sort()).toStrictEqual(['symbol', 'symbolInline']);
+      expect(Object.keys(data).sort()).toStrictEqual(['symbol', 'symbolInline']);
+      expect(text(result.symbol.sprite)).toContain('<symbol');
+      expect(text(result.symbolInline.sprite)).toContain('<symbol');
+      expect(result.symbol.sprite.path).toBe(result.symbolInline.sprite.path);
+    });
+
+    it('is reported for the callback form and for compileAsync() alike', async() => {
+      expect.hasAssertions();
+
+      const logger = createCapturingLogger();
+      const spriter = new SVGSpriter({ log: logger, dest, mode: modes() });
+
+      spriter.add('/base/a.svg', 'a.svg', SRC);
+
+      const { result } = await withTimeout(spriter.compileAsync());
+
+      expect(Object.keys(result).sort()).toStrictEqual(['symbol', 'symbolInline']);
+      expect(logger.messages('error')).toHaveLength(1);
+    });
+  });
+
+  describe('10b: the paths are told apart', () => {
+    it('by a different sprite for one of the modes', async() => {
+      expect.hasAssertions();
+
+      const { logger, result } = await run({ mode: { symbol: true, symbolInline: { mode: 'symbol', inline: true, sprite: 'svg/inline.svg' } } });
+
+      expect(path.basename(result.symbolInline.sprite.path)).toBe('inline.svg');
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+
+    it('by a different dest for one of the modes', async() => {
+      expect.hasAssertions();
+
+      const { logger, result } = await run({ mode: { symbol: true, symbolInline: { mode: 'symbol', inline: true, dest: 'inline' } } });
+
+      expect(result.symbolInline.sprite.path).toBe(path.join(dest, 'inline', 'svg', 'sprite.symbol.svg'));
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+  });
+
+  describe('10c: two css modes rendering a stylesheet', () => {
+    it('logs one line for the sprite and one for the stylesheet', async() => {
+      expect.hasAssertions();
+
+      const css = () => ({ mode: 'css', render: { css: true }, bust: false });
+      const { logger } = await run({ mode: { first: css(), second: css() } });
+      const errors = logger.messages('error');
+
+      expect(errors).toStrictEqual([
+        `Sprites «first» and «second» both produce "${path.join('css', 'svg', 'sprite.css.svg')}"; ${HINT_SPRITE}`,
+        `Sprites «first» and «second» both produce "${path.join('css', 'sprite.css')}"; set a different "dest" or "render.css.dest" for one of them`
+      ]);
+    });
+  });
+
+  it('10d: three modes on one path say that all of them produce it', async() => {
+    expect.hasAssertions();
+
+    const { logger } = await run({ mode: { one: { mode: 'symbol' }, two: { mode: 'symbol' }, three: { mode: 'symbol' } } });
+    const errors = logger.messages('error');
+
+    expect(errors).toStrictEqual([`Sprites «one», «two» and «three» all produce "${SPRITE_PATH}"; ${HINT_SPRITE}`]);
+  });
+
+  it('10e: a mode whose sprite and stylesheet are the same file says that it produces it more than once', async() => {
+    expect.hasAssertions();
+
+    const { logger } = await run({ mode: { css: { sprite: 'both.css', render: { css: { dest: 'both.css' } }, bust: false } } });
+    const errors = logger.messages('error');
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('Sprite «css» produces');
+    expect(errors[0]).toContain(`"${path.join('css', 'both.css')}" more than once`);
+    expect(errors[0]).not.toContain('Sprites');
+    expect(errors[0]).toContain('"sprite" or "render.css.dest"');
+  });
+
+  describe('10f: nothing to report', () => {
+    it('for modes of different types', async() => {
+      expect.hasAssertions();
+
+      const { logger, result } = await run({ mode: { symbol: true, defs: true, css: true } });
+
+      expect(Object.keys(result).sort()).toStrictEqual(['css', 'defs', 'symbol']);
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+
+    it('for intermediate shape files, even if one of them has the path of a sprite', async() => {
+      expect.hasAssertions();
+
+      const { logger, result } = await run({
+        shape: { dest: 'svg' },
+        mode: { symbol: { dest: 'svg', sprite: 'a.svg' } }
+      });
+
+      expect(result.shapes.map(file => file.path)).toStrictEqual([result.symbol.sprite.path]);
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+
+    it('for a single mode', async() => {
+      expect.hasAssertions();
+
+      const { logger } = await run({ mode: { symbol: true } });
+
+      expect(logger.messages('error')).toStrictEqual([]);
+    });
+  });
+
+  describe('10g: the path is shown relative to the main dest if it is inside of it', () => {
+    it('does not show the absolute path of a sprite in dest', async() => {
+      expect.hasAssertions();
+
+      const { logger } = await run({ mode: { symbol: true, other: { mode: 'symbol' } } });
+      const [message] = logger.messages('error');
+
+      expect(message).toContain(`"${SPRITE_PATH}"`);
+      expect(message).not.toContain(path.resolve(dest));
+      expect(message).not.toContain(path.join(dest, SPRITE_PATH));
+    });
+
+    it('shows the absolute path of a sprite outside of dest', async() => {
+      expect.hasAssertions();
+
+      const outside = path.resolve(dest, '..', 'collisions-elsewhere');
+      const { logger } = await run({ mode: { symbol: { dest: outside }, other: { mode: 'symbol', dest: outside } } });
+
+      expect(logger.messages('error')).toStrictEqual([`Sprites «symbol» and «other» both produce "${path.join(outside, 'svg', 'sprite.symbol.svg')}"; ${HINT_SPRITE}`]);
+    });
+  });
+});
+
+describe('fix 11: per-mode svg options take effect', () => {
+  const NS_SRC = `<svg ${SVG_DECLARATION} viewBox="0 0 10 10"><style>.c{fill:red}</style><defs><path id="p" d="M0 0h10v10z"/></defs><use href="#p" class="c"/></svg>`;
+  // The first shape gets the namespace `a`, the second one `b`
+  const PLAIN = { id: 'id="p"', href: 'href="#p"', klass: 'class="c"', selector: '.c{fill:red}' };
+  const NAMESPACED = { id: 'id="ap"', href: 'href="#ap"', klass: 'class="ac"', selector: '.ac{fill:red}' };
+
+  /**
+   * Create a spriter that has the given shapes
+   *
+   * @param {object} config           Spriter config (`shape.transform` defaults to none)
+   * @param {Array<string>} names     Shape names
+   * @returns {SVGSpriter}            Spriter
+   */
+  const build = (config, names = ['a.svg']) => {
+    const spriter = new SVGSpriter({ log: false, ...config, shape: { transform: [], ...config.shape } });
+
+    for (const name of names) {
+      spriter.add(`/base/${name}`, name, NS_SRC);
+    }
+
+    return spriter;
+  };
+
+  /**
+   * Compile a spriter built from the given config
+   *
+   * @param {object} config           Spriter config
+   * @param {Array<string>} [names]   Shape names
+   * @returns {Promise<{spriter: SVGSpriter, result: object, data: object}>}   Spriter and compile outcome
+   */
+  const compile = async(config, names) => {
+    const spriter = build(config, names);
+    const { result, data } = await withTimeout(spriter.compileAsync());
+
+    return { spriter, result, data };
+  };
+
+  /**
+   * @param {Document} doc    Document
+   * @returns {Array}         All elements
+   */
+  const elementsOf = doc => [...doc.getElementsByTagName('*')];
+
+  /**
+   * @param {Document} doc    Document
+   * @returns {Array<string>} The IDs of all elements that have one
+   */
+  const idsOf = doc => elementsOf(doc).map(element => element.getAttribute('id')).filter(Boolean);
+
+  /**
+   * @param {Document} doc    Document
+   * @returns {Array<string>} The IDs that `href`, `xlink:href` and `url(#…)` references point to
+   */
+  const referencesOf = doc => {
+    const references = [];
+
+    for (const element of elementsOf(doc)) {
+      for (let index = 0; index < element.attributes.length; index++) {
+        const { localName, value } = element.attributes.item(index);
+
+        if (localName === 'href' && value.startsWith('#')) {
+          references.push(value.slice(1));
+        }
+
+        for (const match of value.matchAll(/url\(\s*["']?#([^)"'\s]+)/g)) {
+          references.push(match[1]);
+        }
+      }
+    }
+
+    return references;
+  };
+
+  /**
+   * @param {object} file     Sprite file
+   * @returns {Array<string>} References in the sprite that do not resolve to an ID in the sprite
+   */
+  const unresolvedReferences = file => {
+    const doc = parseStrict(text(file));
+    const ids = new Set(idsOf(doc));
+
+    return referencesOf(doc).filter(reference => !ids.has(reference));
+  };
+
+  /**
+   * @param {object} files    Result of one compile run, keyed by mode key
+   * @returns {object}        Sprite contents, keyed by mode key
+   */
+  const spritesOf = files => Object.fromEntries(Object.entries(files).filter(([key]) => key !== 'shapes').map(([key, resources]) => [key, text(resources.sprite)]));
+
+  /**
+   * @param {object} data     Data of one compile run, keyed by mode key
+   * @returns {object}        `svg` of every shape, keyed by mode key
+   */
+  const shapeSVGsOf = data => Object.fromEntries(Object.entries(data).map(([key, mode]) => [key, mode.shapes.map(shape => shape.svg)]));
+
+  describe('11a: namespaceIDs', () => {
+    it('is switched off for one mode while the global option is on', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: true, namespaceClassnames: false },
+        mode: { symbol: { svg: { namespaceIDs: false } }, defs: true }
+      });
+
+      expect(text(result.symbol.sprite)).toContain(PLAIN.id);
+      expect(text(result.symbol.sprite)).toContain(PLAIN.href);
+      expect(text(result.defs.sprite)).toContain(NAMESPACED.id);
+      expect(text(result.defs.sprite)).toContain(NAMESPACED.href);
+      expect(text(result.defs.sprite)).not.toContain(PLAIN.id);
+    });
+
+    it('is switched on for one mode while the global option is off', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: false, namespaceClassnames: false },
+        mode: { symbol: { svg: { namespaceIDs: true } }, defs: true }
+      });
+
+      expect(text(result.symbol.sprite)).toContain(NAMESPACED.id);
+      expect(text(result.symbol.sprite)).toContain(NAMESPACED.href);
+      expect(text(result.symbol.sprite)).not.toContain(PLAIN.id);
+      expect(text(result.defs.sprite)).toContain(PLAIN.id);
+      expect(text(result.defs.sprite)).toContain(PLAIN.href);
+    });
+  });
+
+  describe('11b: namespaceClassnames', () => {
+    it('is switched off for one mode while the global option is on', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: false, namespaceClassnames: true },
+        mode: { symbol: { svg: { namespaceClassnames: false } }, defs: true }
+      });
+
+      expect(text(result.symbol.sprite)).toContain(PLAIN.klass);
+      expect(text(result.symbol.sprite)).toContain(PLAIN.selector);
+      expect(text(result.defs.sprite)).toContain(NAMESPACED.klass);
+      expect(text(result.defs.sprite)).toContain(NAMESPACED.selector);
+    });
+
+    it('is switched on for one mode while the global option is off', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: false, namespaceClassnames: false },
+        mode: { symbol: { svg: { namespaceClassnames: true } }, defs: true }
+      });
+
+      expect(text(result.symbol.sprite)).toContain(NAMESPACED.klass);
+      expect(text(result.symbol.sprite)).toContain(NAMESPACED.selector);
+      expect(text(result.defs.sprite)).toContain(PLAIN.klass);
+      expect(text(result.defs.sprite)).toContain(PLAIN.selector);
+    });
+
+    it('is independent of namespaceIDs: IDs stay namespaced where only class names are switched off', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: true, namespaceClassnames: true },
+        mode: { symbol: { svg: { namespaceClassnames: false } } }
+      });
+      const sprite = text(result.symbol.sprite);
+
+      expect(sprite).toContain(NAMESPACED.id);
+      expect(sprite).toContain(NAMESPACED.href);
+      expect(sprite).toContain(PLAIN.klass);
+      expect(sprite).toContain(PLAIN.selector);
+    });
+  });
+
+  describe('11c: namespaceIDPrefix', () => {
+    it('changes the prefix for one mode only', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: true, namespaceClassnames: false, namespaceIDPrefix: 'glob-' },
+        mode: { symbol: { svg: { namespaceIDPrefix: 'pre' } }, defs: true }
+      });
+
+      expect(text(result.symbol.sprite)).toContain('id="preap"');
+      expect(text(result.symbol.sprite)).toContain('href="#preap"');
+      expect(text(result.symbol.sprite)).not.toContain('glob-');
+      expect(text(result.defs.sprite)).toContain('id="glob-ap"');
+      expect(text(result.defs.sprite)).toContain('href="#glob-ap"');
+      expect(text(result.defs.sprite)).not.toContain('pre');
+    });
+
+    it('is the prefix of a mode that sets it where the global option has none', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: { namespaceIDs: true, namespaceClassnames: false },
+        mode: { symbol: { svg: { namespaceIDPrefix: 'pre' } }, defs: true }
+      });
+
+      expect(text(result.symbol.sprite)).toContain('id="preap"');
+      expect(text(result.defs.sprite)).toContain('id="ap"');
+    });
+  });
+
+  describe('11d: every mode honours an override', () => {
+    const KEYS = {
+      css: { mode: 'css' },
+      view: { mode: 'view' },
+      defs: { mode: 'defs' },
+      defsInline: { mode: 'defs', inline: true },
+      symbol: { mode: 'symbol' },
+      symbolInline: { mode: 'symbol', inline: true },
+      stack: { mode: 'stack' }
+    };
+    let outcome;
+
+    beforeAll(async() => {
+      const mode = {};
+
+      for (const [key, config] of Object.entries(KEYS)) {
+        mode[key] = { ...config, svg: { namespaceIDs: true, namespaceClassnames: true, namespaceIDPrefix: `${key}-` } };
+      }
+
+      outcome = await compile({ svg: { namespaceIDs: false, namespaceClassnames: false }, mode }, ['a.svg', 'b.svg']);
+    });
+
+    it.each(Object.keys(KEYS))('«%s» has its own prefix on the IDs, namespaced class names and resolving references', key => {
+      expect.hasAssertions();
+
+      const sprite = text(outcome.result[key].sprite);
+      const ids = idsOf(parseStrict(sprite));
+
+      expect(ids).toContain(`${key}-ap`);
+      expect(ids).toContain(`${key}-bp`);
+      expect(ids).not.toContain('p');
+      expect(sprite).toContain(`href="#${key}-ap"`);
+      expect(sprite).toContain('class="ac"');
+      expect(sprite).toContain('.bc{fill:red}');
+      expect(unresolvedReferences(outcome.result[key].sprite)).toStrictEqual([]);
+
+      for (const otherKey of Object.keys(KEYS).filter(other => other !== key)) {
+        expect(sprite).not.toContain(`"${otherKey}-`);
+        expect(sprite).not.toContain(`#${otherKey}-`);
+      }
+    });
+  });
+
+  describe('11e: the options of one mode do not leak', () => {
+    const OVERRIDES = () => ({
+      symbol: { svg: { namespaceIDs: false } },
+      defs: { svg: { namespaceIDPrefix: 'd-' } },
+      stack: {},
+      css: { svg: { namespaceClassnames: false } }
+    });
+    const GLOBAL = { namespaceIDs: true, namespaceClassnames: true };
+    const NAMES = ['a.svg', 'b.svg'];
+
+    it('gives every mode its own output, in either order of the keys', async() => {
+      expect.hasAssertions();
+
+      const forward = await compile({ svg: GLOBAL, mode: OVERRIDES() }, NAMES);
+      const backward = await compile({ svg: GLOBAL, mode: Object.fromEntries(Object.entries(OVERRIDES()).reverse()) }, NAMES);
+
+      expect(Object.keys(spritesOf(backward.result))).toStrictEqual(['css', 'stack', 'defs', 'symbol']);
+      expect(spritesOf(backward.result)).toStrictEqual(spritesOf(forward.result));
+      expect(shapeSVGsOf(backward.data)).toStrictEqual(shapeSVGsOf(forward.data));
+
+      const sprites = spritesOf(forward.result);
+
+      expect(sprites.symbol).toContain(PLAIN.id);
+      expect(sprites.symbol).toContain(NAMESPACED.klass);
+      expect(sprites.defs).toContain('id="d-ap"');
+      expect(sprites.defs).toContain(NAMESPACED.klass);
+      expect(sprites.stack).toContain(NAMESPACED.id);
+      expect(sprites.stack).toContain(NAMESPACED.klass);
+      expect(sprites.css).toContain(NAMESPACED.id);
+      expect(sprites.css).toContain(PLAIN.klass);
+    });
+
+    it('gives every mode the output it has when it is compiled on its own', async() => {
+      expect.hasAssertions();
+
+      const together = await compile({ svg: GLOBAL, mode: OVERRIDES() }, NAMES);
+
+      for (const [key, override] of Object.entries(OVERRIDES())) {
+        const alone = await compile({ svg: GLOBAL, mode: { [key]: override } }, NAMES);
+
+        expect(text(together.result[key].sprite)).toBe(text(alone.result[key].sprite));
+        expect(shapeSVGsOf(together.data)[key]).toStrictEqual(shapeSVGsOf(alone.data)[key]);
+      }
+    });
+
+    it('gives the same output when the spriter compiles a second time', async() => {
+      expect.hasAssertions();
+
+      const spriter = build({ svg: GLOBAL, mode: OVERRIDES() }, NAMES);
+      const first = await withTimeout(spriter.compileAsync());
+      const sprites = spritesOf(first.result);
+      const shapeSVGs = shapeSVGsOf(first.data);
+      const second = await withTimeout(spriter.compileAsync());
+
+      expect(spritesOf(second.result)).toStrictEqual(sprites);
+      expect(shapeSVGsOf(second.data)).toStrictEqual(shapeSVGs);
+      // The ones of the first run still read the same
+      expect(shapeSVGsOf(first.data)).toStrictEqual(shapeSVGs);
+    });
+
+    describe.each([
+      ['namespacing on globally, off in the modes', { namespaceIDs: true, namespaceClassnames: true }, { namespaceIDs: false, namespaceClassnames: false }],
+      ['namespacing off globally, on in the modes', { namespaceIDs: false, namespaceClassnames: false }, { namespaceIDs: true, namespaceClassnames: true, namespaceIDPrefix: 'x-' }]
+    ])('the shape files and getShapes() with %s', (when, global, override) => {
+      const config = mode => ({ svg: global, shape: { dest: 'shapes' }, mode });
+      const modes = withOverride => ({
+        symbol: withOverride ? { svg: override } : true,
+        defs: withOverride ? { svg: override } : true,
+        css: withOverride ? { svg: override } : true
+      });
+
+      it('are the same as without any override', async() => {
+        expect.hasAssertions();
+
+        const overridden = build(config(modes(true)), NAMES);
+        const plain = build(config(modes(false)), NAMES);
+        const [overriddenRun, plainRun] = await Promise.all([withTimeout(overridden.compileAsync()), withTimeout(plain.compileAsync())]);
+        const shapeFiles = files => files.map(file => ({ path: file.path, contents: text(file) }));
+        const getShapes = spriter => new Promise(resolve => {
+          spriter.getShapes('elsewhere', (error, files) => resolve(files));
+        });
+
+        expect(overriddenRun.result.shapes).toHaveLength(2);
+        expect(shapeFiles(overriddenRun.result.shapes)).toStrictEqual(shapeFiles(plainRun.result.shapes));
+        expect(shapeFiles(await getShapes(overridden))).toStrictEqual(shapeFiles(await getShapes(plain)));
+        // The override is in effect, the comparison is not between two plain runs
+        expect(text(overriddenRun.result.symbol.sprite)).not.toBe(text(plainRun.result.symbol.sprite));
+      });
+    });
+
+    it('lets data.<key>.shapes[n].svg, read after the compilation, match what is in the sprite of that key', async() => {
+      expect.hasAssertions();
+
+      const { result, data } = await compile({ svg: GLOBAL, mode: { ...OVERRIDES(), defsInline: { mode: 'defs', inline: true, svg: { namespaceIDs: false } } } }, NAMES);
+
+      for (const [key, { shapes }] of Object.entries(data)) {
+        const sprite = text(result[key].sprite);
+
+        expect(shapes).toHaveLength(2);
+
+        for (const shape of shapes) {
+          expect(sprite).toContain(shape.svg);
+        }
+      }
+    });
+
+    it.each(['symbol', 'defs'])('lets the HTML example of the «%s» mode match the namespacing of its sprite', async mode => {
+      expect.hasAssertions();
+
+      const { result } = await compile({
+        svg: GLOBAL,
+        mode: {
+          off: { mode, example: true, svg: { namespaceIDs: false, namespaceClassnames: false } },
+          on: { mode, example: true, svg: { namespaceIDPrefix: 'on-' }, dest: 'on', sprite: 'svg/on.svg' }
+        }
+      }, NAMES);
+
+      const off = text(result.off.example);
+      const on = text(result.on.example);
+
+      expect(text(result.off.sprite)).toContain(PLAIN.id);
+      expect(off).toContain('<path id="p"');
+      expect(off).toContain(PLAIN.href);
+      expect(off).not.toContain('id="ap"');
+      expect(off).toContain(PLAIN.klass);
+      expect(on).toContain('<path id="on-ap"');
+      expect(on).toContain('href="#on-ap"');
+      expect(on).toContain('id="on-bp"');
+      expect(on).not.toContain(PLAIN.id);
+      expect(on).toContain(NAMESPACED.klass);
+    });
+  });
+
+  describe.each([
+    ['namespacing on globally', { namespaceIDs: true, namespaceClassnames: false, namespaceIDPrefix: 'g-' }],
+    ['namespacing off globally', { namespaceIDs: false, namespaceClassnames: false }],
+    ['only class names namespaced globally', { namespaceIDs: false, namespaceClassnames: true }]
+  ])('11f: shape.dom with %s', (when, global) => {
+    it('is neither replaced nor mutated by a mode with an override', async() => {
+      expect.hasAssertions();
+
+      const captured = [];
+      const serialize = dom => new XMLSerializer().serializeToString(dom);
+      const flipped = { namespaceIDs: !global.namespaceIDs, namespaceClassnames: !global.namespaceClassnames, namespaceIDPrefix: 'over-' };
+      const spriter = build({
+        svg: global,
+        shape: {
+          transform: [(shape, _spriter, callback) => {
+            captured.push(shape);
+            callback();
+          }]
+        }
+      }, ['a.svg', 'b.svg']);
+
+      const plain = await withTimeout(spriter.compileAsync({ symbol: true, defs: true, css: true }));
+      const doms = captured.map(shape => ({ dom: shape.dom, xml: serialize(shape.dom) }));
+
+      expect(doms).toHaveLength(2);
+
+      const overridden = await withTimeout(spriter.compileAsync({ symbol: { svg: flipped }, defs: { svg: flipped }, css: { svg: flipped } }));
+
+      // The sprites do differ, so the override was in effect
+      expect(text(overridden.result.symbol.sprite)).not.toBe(text(plain.result.symbol.sprite));
+
+      for (const [index, shape] of captured.entries()) {
+        expect(shape.dom).toBe(doms[index].dom);
+        expect(serialize(shape.dom)).toBe(doms[index].xml);
+      }
+    });
+  });
+
+  describe.each([
+    ['all options on, a prefix', { namespaceIDs: true, namespaceClassnames: true, namespaceIDPrefix: 'g-' }],
+    ['IDs only', { namespaceIDs: true, namespaceClassnames: false, namespaceIDPrefix: '' }],
+    ['class names only', { namespaceIDs: false, namespaceClassnames: true, namespaceIDPrefix: '' }],
+    ['all options off', { namespaceIDs: false, namespaceClassnames: false, namespaceIDPrefix: '' }]
+  ])('11g: an override equal to the global option, %s', (when, global) => {
+    const MODES = {
+      css: { mode: 'css' },
+      view: { mode: 'view' },
+      defs: { mode: 'defs' },
+      symbol: { mode: 'symbol' },
+      symbolInline: { mode: 'symbol', inline: true },
+      stack: { mode: 'stack' }
+    };
+
+    it('produces output byte-identical to the one without any override', async() => {
+      expect.hasAssertions();
+
+      const withOverride = Object.fromEntries(Object.entries(MODES).map(([key, config]) => [key, { ...config, svg: { ...global } }]));
+      const plain = await compile({ svg: global, shape: { dest: 'shapes' }, mode: MODES }, ['a.svg', 'b.svg']);
+      const overridden = await compile({ svg: global, shape: { dest: 'shapes' }, mode: withOverride }, ['a.svg', 'b.svg']);
+
+      expect(spritesOf(overridden.result)).toStrictEqual(spritesOf(plain.result));
+      expect(shapeSVGsOf(overridden.data)).toStrictEqual(shapeSVGsOf(plain.data));
+      expect(overridden.result.shapes.map(text)).toStrictEqual(plain.result.shapes.map(text));
+    });
+  });
+
+  describe.each([
+    ['css', 'vertical'],
+    ['css', 'horizontal'],
+    ['view', 'vertical']
+  ])('11i: distributed copies in a «%s» mode with a %s layout', (mode, layout) => {
+    const align = path.join(paths.fixtures, 'yaml/align.mixed.yaml');
+
+    /**
+     * @param {object} svg              Global svg options
+     * @param {object} [modeOptions]    Options of the mode
+     * @returns {Promise<{result: object, data: object}>}   Compile outcome
+     */
+    const compileAligned = (svg, modeOptions = {}) => {
+      const spriter = new SVGSpriter({
+        log: false,
+        svg,
+        shape: { align, dimension: { maxWidth: 200, maxHeight: 200 } },
+        mode: { [mode]: { layout, ...modeOptions } }
+      });
+
+      addFixtureFiles(spriter, cssFiles, cwdCss);
+
+      return withTimeout(spriter.compileAsync());
+    };
+
+    it.each([
+      ['namespaceIDs: false', { namespaceIDs: false }],
+      ['a namespaceIDPrefix', { namespaceIDPrefix: 'pre' }]
+    ])('compiles with %s: the references of the copies resolve and the sprite equals the one of the same global option', async(name, override) => {
+      expect.hasAssertions();
+
+      const { result, data } = await compileAligned({ namespaceIDs: true }, { svg: override });
+      const global = await compileAligned({ namespaceIDs: true, ...override });
+      const sprite = text(result[mode].sprite);
+
+      expect(data[mode].shapes.filter(shape => shape.master).length).toBeGreaterThan(0);
+      expect(unresolvedReferences(result[mode].sprite)).toStrictEqual([]);
+      expect(sprite).toBe(text(global.result[mode].sprite));
+      // The copies point to the shape they copy (a view's copy points to the view of that shape)
+      expect(referencesOf(parseStrict(sprite))).toContain(mode === 'view' ? 'weather-clear-' : 'weather-clear');
+    });
+  });
+
+  describe('11j: svg.precision of a css mode', () => {
+    const FULL = [0, 100 * 10 / 30, 100 * 20 / 30, 100];
+
+    /**
+     * Four shapes of 10 x 10 in a row: the relative position of the 2nd one is 100 * 10 / 30 percent
+     *
+     * @param {object} globalSvg    Global svg options
+     * @param {object} [modeSvg]    svg options of the mode (none if omitted)
+     * @returns {Promise<{result: object, data: object}>}   Compile outcome
+     */
+    const compilePositions = (globalSvg, modeSvg) => {
+      const spriter = new SVGSpriter({
+        log: false,
+        svg: globalSvg,
+        shape: { transform: [] },
+        mode: { css: { layout: 'horizontal', render: { css: true }, ...(modeSvg ? { svg: modeSvg } : {}) } }
+      });
+
+      for (const name of ['a', 'b', 'c', 'd']) {
+        spriter.add(`/base/${name}.svg`, `${name}.svg`, SRC);
+      }
+
+      return withTimeout(spriter.compileAsync());
+    };
+
+    const positions = data => data.css.shapes.map(shape => shape.position.relative.x);
+
+    it.each([
+      [2, [0, 33.33, 66.67, 100]],
+      ['2', [0, 33.33, 66.67, 100]],
+      ['2.5', [0, 33.33, 66.67, 100]],
+      ['2px', [0, 33.33, 66.67, 100]],
+      [0, [0, 33, 67, 100]],
+      [-1, FULL],
+      [null, FULL],
+      ['', FULL]
+    ])('treats %j as %j', async(precision, expected) => {
+      expect.hasAssertions();
+
+      const { data } = await compilePositions({}, { precision });
+
+      expect(positions(data)).toStrictEqual(expected);
+    });
+
+    it('shows in the rendered stylesheet', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compilePositions({}, { precision: '2px' });
+      const css = text(result.css.css);
+
+      expect(css).toContain('33.33% 0');
+      expect(css).toContain('66.67% 0');
+      expect(css).not.toContain('33.333');
+    });
+
+    it('is inherited from the global option without an override', async() => {
+      expect.hasAssertions();
+
+      const none = await compilePositions({ precision: 1 });
+      const empty = await compilePositions({ precision: 1 }, {});
+      const undefinedPrecision = await compilePositions({ precision: 1 }, { precision: undefined });
+
+      expect(positions(none.data)).toStrictEqual([0, 33.3, 66.7, 100]);
+      expect(positions(empty.data)).toStrictEqual([0, 33.3, 66.7, 100]);
+      expect(positions(undefinedPrecision.data)).toStrictEqual([0, 33.3, 66.7, 100]);
+    });
+
+    it('wins over the global option', async() => {
+      expect.hasAssertions();
+
+      const { data } = await compilePositions({ precision: 3 }, { precision: '1px' });
+
+      expect(positions(data)).toStrictEqual([0, 33.3, 66.7, 100]);
+    });
   });
 });

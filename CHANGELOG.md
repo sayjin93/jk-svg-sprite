@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* A custom shape transform that throws, returns a rejecting promise, calls its callback twice or
+  passes extra values to it no longer breaks the run. A failing transform now skips the shape
+  with an error log, a repeated callback is ignored, and extra values are dropped. Before,
+  `add()` could throw, the process could crash on an uncaught exception, and `compile()`
+  could hang.
+* The namespacing options `namespaceIDs`, `namespaceClassnames` and `namespaceIDPrefix` now
+  work in a mode's own `svg` object. They used to be read from the global `svg` options only.
+  `shape.setNamespace()` accepts these options as an optional second argument.
+* A mode's own `svg.precision` is parsed to an integer like the global option, so values such
+  as `'2.5'` no longer produce broken rounding.
+
+### Changed
+
+* When two sprites of one compile run resolve to the same output path, an error is logged for
+  that path. This happens with two sprites of the same mode that have no `dest` or `sprite`
+  of their own. The compile result is unchanged.
+
 ## 1.2.2 — 2026-12-07
 
 ### Fixed

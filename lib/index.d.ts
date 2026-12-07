@@ -619,11 +619,13 @@ export interface SVGShape {
   /** Add dimensions, padding and meta data, then store the result in `svg.ready`. */
   complement(callback: (error: Error | null, shape: SVGShape) => void): void;
   /**
-   * Prefix IDs and class names with a namespace, as configured in `svg`.
+   * Prefix IDs and class names with a namespace, as configured in `svg`. Does nothing if the shape is already namespaced.
    *
+   * @param ns - Namespace prepended to IDs (after `namespaceIDPrefix`) and class names.
+   * @param svgConfig - Options overriding the global `svg` ones (e.g. a mode's `svg` options); a missing or `undefined` option falls back to the global value.
    * @throws Error if called before `complement()`.
    */
-  setNamespace(ns: string): void;
+  setNamespace(ns: string, svgConfig?: Pick<SvgConfig, 'namespaceIDs' | 'namespaceClassnames' | 'namespaceIDPrefix'>): void;
   /** Undo `setNamespace()` by re-parsing `svg.ready`. */
   resetNamespace(): void;
   /** Split the shape into one copy per alignment; returns this shape followed by its copies. */

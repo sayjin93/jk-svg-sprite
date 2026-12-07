@@ -437,6 +437,146 @@ describe('testing setNamespace()', () => {
   });
 });
 
+describe('testing setNamespace() with the svg options of a sprite', () => {
+  const BODY = '<g id="a" class="c"/><use xlink:href="#a"/><style>.c{fill:red}#a{stroke:url(#a)}</style>';
+
+  // Do not depend on the calls of earlier tests being cleared
+  beforeEach(() => {
+    vi.mocked(csso.minifyBlock).mockClear();
+  });
+
+  /**
+   * @param {object} global                   Global svg options: namespaceIDs, namespaceClassnames, namespaceIDPrefix
+   * @returns {object}                        SVGShape
+   */
+  const createShape = ({ namespaceIDs, namespaceClassnames, namespaceIDPrefix }) => {
+    const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
+
+    shape.spriter.config.svg.namespaceIDs = namespaceIDs;
+    shape.spriter.config.svg.namespaceClassnames = namespaceClassnames;
+    shape.spriter.config.svg.namespaceIDPrefix = namespaceIDPrefix;
+    shape._namespaced = false;
+    shape.dom = new DOMParser().parseFromString(svg(BODY), 'text/xml');
+    shape.svg.ready = svg(BODY);
+
+    return shape;
+  };
+
+  /**
+   * @param {object} global                   Global svg options
+   * @param {Array} args                      Arguments of setNamespace()
+   * @returns {object}                        SVGShape after setNamespace()
+   */
+  const namespaced = (global, ...args) => {
+    const shape = createShape(global);
+
+    shape.setNamespace(...args);
+
+    return shape;
+  };
+
+  const GLOBAL_ALL = { namespaceIDs: true, namespaceClassnames: true, namespaceIDPrefix: 'pre-' };
+
+  it('should behave as before with one argument', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced(GLOBAL_ALL, 'ns-');
+    const g = shape.dom.getElementsByTagName('g')[0];
+
+    expect(g.getAttribute('id')).toBe('pre-ns-a');
+    expect(g.getAttribute('class')).toBe('ns-c');
+    expect(shape.dom.getElementsByTagName('use')[0].getAttribute('xlink:href')).toBe('#pre-ns-a');
+    expect(shape._namespaced).toBe(true);
+  });
+
+  it('should treat an undefined or empty second argument like a missing one', () => {
+    expect.hasAssertions();
+
+    const expected = serialize(namespaced(GLOBAL_ALL, 'ns-').dom);
+
+    expect(serialize(namespaced(GLOBAL_ALL, 'ns-', undefined).dom)).toBe(expected);
+    expect(serialize(namespaced(GLOBAL_ALL, 'ns-', {}).dom)).toBe(expected);
+  });
+
+  it('should leave ids alone with namespaceIDs: false although the global option is true', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced({ namespaceIDs: true, namespaceClassnames: false, namespaceIDPrefix: 'pre-' }, 'ns-', { namespaceIDs: false });
+    const before = serialize(createShape({ namespaceIDs: true, namespaceClassnames: false, namespaceIDPrefix: 'pre-' }).dom);
+
+    expect(serialize(shape.dom)).toBe(before);
+    expect(csso.minifyBlock).not.toHaveBeenCalled();
+  });
+
+  it('should only turn off what the options turn off', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced(GLOBAL_ALL, 'ns-', { namespaceIDs: false });
+    const g = shape.dom.getElementsByTagName('g')[0];
+
+    expect(g.getAttribute('id')).toBe('a');
+    expect(g.getAttribute('class')).toBe('ns-c');
+    expect(shape.dom.getElementsByTagName('use')[0].getAttribute('xlink:href')).toBe('#a');
+    expect(csso.minifyBlock).toHaveBeenCalledWith('.ns-c{fill:red}#a{stroke:url(#a)}', { restructure: false });
+  });
+
+  it('should leave class names alone with namespaceClassnames: false although the global option is true', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced(GLOBAL_ALL, 'ns-', { namespaceClassnames: false });
+    const g = shape.dom.getElementsByTagName('g')[0];
+
+    expect(g.getAttribute('id')).toBe('pre-ns-a');
+    expect(g.getAttribute('class')).toBe('c');
+    expect(csso.minifyBlock).toHaveBeenCalledWith('.c{fill:red}#pre-ns-a{stroke:url(#pre-ns-a)}', { restructure: false });
+  });
+
+  it('should switch on what the global options leave off, with its own prefix', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced({ namespaceIDs: false, namespaceClassnames: false, namespaceIDPrefix: 'pre-' }, 'ns-', { namespaceIDs: true, namespaceIDPrefix: 'own-' });
+    const g = shape.dom.getElementsByTagName('g')[0];
+
+    expect(g.getAttribute('id')).toBe('own-ns-a');
+    expect(g.getAttribute('class')).toBe('c');
+    expect(shape._namespaced).toBe(true);
+  });
+
+  it('should fall back to the global options for every key that is undefined', () => {
+    expect.hasAssertions();
+
+    const expected = serialize(namespaced(GLOBAL_ALL, 'ns-').dom);
+    const shape = namespaced(GLOBAL_ALL, 'ns-', { namespaceIDs: undefined, namespaceClassnames: undefined, namespaceIDPrefix: undefined });
+
+    expect(serialize(shape.dom)).toBe(expected);
+  });
+
+  it('should fall back for the keys that are undefined and use the ones that are not', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced(GLOBAL_ALL, 'ns-', { namespaceIDs: undefined, namespaceClassnames: false, namespaceIDPrefix: undefined });
+    const g = shape.dom.getElementsByTagName('g')[0];
+
+    expect(g.getAttribute('id')).toBe('pre-ns-a');
+    expect(g.getAttribute('class')).toBe('c');
+  });
+
+  it('should do nothing the second time, whatever the options are', () => {
+    expect.hasAssertions();
+
+    const shape = namespaced(GLOBAL_ALL, 'first-');
+    const after = serialize(shape.dom);
+
+    shape.setNamespace('second-');
+    shape.setNamespace('third-', { namespaceIDs: true, namespaceIDPrefix: 'other-' });
+    shape.setNamespace('fourth-', { namespaceIDs: false, namespaceClassnames: false });
+
+    expect(serialize(shape.dom)).toBe(after);
+    expect(shape.dom.getElementsByTagName('g')[0].getAttribute('id')).toBe('pre-first-a');
+    expect(shape._namespaced).toBe(true);
+  });
+});
+
 describe('testing resetNamespace()', () => {
   it('should not change _namespaced if it is already not namespaced', () => {
     expect.hasAssertions();

@@ -128,6 +128,24 @@ shape.setNamespace();
 // @ts-expect-error the namespace is a string
 shape.setNamespace(1);
 
+// setNamespace takes the options of a sprite (e.g. the `svg` options of a mode) as an optional second argument
+export const nsDefault = shape.setNamespace('a');
+export const nsOverride = shape.setNamespace('a', { namespaceIDs: false, namespaceIDPrefix: 'x' });
+export const nsClassnames = shape.setNamespace('a', { namespaceClassnames: true });
+export const nsEmpty = shape.setNamespace('a', {});
+export type _NsOverride = Expect<Equal<typeof nsOverride, void>>;
+
+// @ts-expect-error namespaceIDs is a boolean
+shape.setNamespace('a', { namespaceIDs: 'no' });
+// @ts-expect-error namespaceIDPrefix is a string
+shape.setNamespace('a', { namespaceIDPrefix: 1 });
+// @ts-expect-error unknown option
+shape.setNamespace('a', { unknownOption: true });
+// @ts-expect-error only the namespacing options are taken, not any other svg option
+shape.setNamespace('a', { precision: 2 });
+// @ts-expect-error the options are an object
+shape.setNamespace('a', true);
+
 shape.complement((error, complemented) => {
   type _Error = Expect<Equal<typeof error, Error | null>>;
   type _Shape = Expect<Equal<typeof complemented, SVGShape>>;
@@ -174,6 +192,8 @@ export const children = shape.dom.documentElement?.childNodes.length;
 // Underscore-prefixed members are internal and not on the type
 // @ts-expect-error `_initSVG` is private
 shape._initSVG();
+// @ts-expect-error `_getSpriteSVG` is internal
+shape._getSpriteSVG({}, true);
 // @ts-expect-error `_precision` is private
 export const precision = shape._precision;
 // @ts-expect-error `_namespaced` is private
