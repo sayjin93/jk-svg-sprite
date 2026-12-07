@@ -12,6 +12,9 @@
  * 9. a shape transform that throws, rejects, or calls back more than once no longer crashes or hangs the run (index.js)
  * 10. sprites of different modes that resolve to the same path are reported (index.js)
  * 11. per-mode `svg.namespaceIDs`, `namespaceClassnames`, `namespaceIDPrefix` and `precision` take effect (shape.js, mode/*.js)
+ * 12. the global `svg.precision` accepts `0` (integers) and treats anything negative or unparsable as full precision (config.js)
+ * 13. `resetNamespace()` undoes the namespacing whatever options were used, so that a wider namespace gets applied to all shapes (shape.js, index.js)
+ * 14. shapes keep their namespaces across compiles, whatever the order they were added in or the modes compiled (index.js)
  */
 
 import path from 'node:path';
@@ -2218,6 +2221,480 @@ describe('fix 11: per-mode svg options take effect', () => {
       const { data } = await compilePositions({ precision: 3 }, { precision: '1px' });
 
       expect(positions(data)).toStrictEqual([0, 33.3, 66.7, 100]);
+    });
+  });
+});
+
+describe('fix 12: the global svg.precision accepts 0', () => {
+  const FULL = [0, 100 * 10 / 30, 100 * 20 / 30, 100];
+  const INTEGERS = [0, 33, 67, 100];
+
+  /**
+   * Four shapes of 10 x 10 in a row: the relative position of the 2nd one is 100 * 10 / 30 percent
+   *
+   * @param {object} globalSvg    Global svg options
+   * @param {object} [modeSvg]    svg options of the mode (none if omitted)
+   * @returns {Promise<{result: object, data: object}>}   Compile outcome
+   */
+  const compilePositions = (globalSvg, modeSvg) => {
+    const spriter = new SVGSpriter({
+      log: false,
+      svg: globalSvg,
+      shape: { transform: [] },
+      mode: { css: { layout: 'horizontal', render: { css: true }, ...(modeSvg ? { svg: modeSvg } : {}) } }
+    });
+
+    for (const name of ['a', 'b', 'c', 'd']) {
+      spriter.add(`/base/${name}.svg`, `${name}.svg`, SRC);
+    }
+
+    return withTimeout(spriter.compileAsync());
+  };
+
+  const positions = data => data.css.shapes.map(shape => shape.position.relative.x);
+
+  it.each([
+    [0, INTEGERS],
+    ['0', INTEGERS],
+    [1, [0, 33.3, 66.7, 100]],
+    ['2.5', [0, 33.33, 66.67, 100]],
+    [-1, FULL],
+    [null, FULL],
+    ['', FULL],
+    ['abc', FULL]
+  ])('12b: a global precision of %j gives the positions %j', async(precision, expected) => {
+    expect.hasAssertions();
+
+    const { data } = await compilePositions({ precision });
+
+    expect(positions(data)).toStrictEqual(expected);
+  });
+
+  it('12b: gives full precision without a global precision', async() => {
+    expect.hasAssertions();
+
+    const { data } = await compilePositions({});
+
+    expect(positions(data)).toStrictEqual(FULL);
+  });
+
+  it.each([0, '0'])('12b: a global precision of %j gives the output of the same precision set in the mode', async precision => {
+    expect.hasAssertions();
+
+    const global = await compilePositions({ precision });
+    const perMode = await compilePositions({}, { precision });
+
+    expect(positions(global.data)).toStrictEqual(INTEGERS);
+    expect(positions(perMode.data)).toStrictEqual(INTEGERS);
+    expect(global.data.css.shapes.map(shape => shape.position)).toStrictEqual(perMode.data.css.shapes.map(shape => shape.position));
+    expect(text(global.result.css.sprite)).toBe(text(perMode.result.css.sprite));
+    expect(text(global.result.css.css)).toBe(text(perMode.result.css.css));
+  });
+
+  it('12b: a precision of the mode still wins over the global 0', async() => {
+    expect.hasAssertions();
+
+    const { data } = await compilePositions({ precision: 0 }, { precision: 2 });
+
+    expect(positions(data)).toStrictEqual([0, 33.33, 66.67, 100]);
+  });
+});
+
+describe('fix 13: resetNamespace() undoes the namespacing whatever options were used', () => {
+  const SOURCE = `<svg ${SVG_DECLARATION} viewBox="0 0 10 10"><style>.c{fill:red}.ac{fill:blue}</style><defs><path id="p" d="M0 0h10v10z"/></defs><use href="#p" class="c"/><use href="#p" class="ac"/></svg>`;
+  const NAMES = count => Array.from({ length: count }, (_, index) => `s${String(index + 1).padStart(2, '0')}`);
+
+  /**
+   * @param {object} svg                 Global svg options
+   * @param {Array<string>} names        Shape names
+   * @returns {SVGSpriter}               Spriter that has the shapes
+   */
+  const build = (svg, names) => {
+    const spriter = new SVGSpriter({ log: false, svg, shape: { transform: [] } });
+
+    for (const name of names) {
+      spriter.add(`/base/${name}.svg`, `${name}.svg`, SOURCE);
+    }
+
+    return spriter;
+  };
+
+  /**
+   * Check the shapes of a sprite: namespaces of `width` letters, all of them distinct, no class name or id
+   * shared by two shapes, and every reference resolving within its own shape
+   *
+   * @param {Array<object>} shapes    `data.<key>.shapes` of a compile run
+   * @param {number} width            Letters of the namespace
+   * @param {boolean} ids             IDs are namespaced
+   * @returns {Array<string>}         The namespaces
+   */
+  const checkShapes = (shapes, width, ids) => {
+    const prefixes = [];
+    const seenClasses = new Map();
+    const seenIds = new Map();
+
+    for (const shape of shapes) {
+      const doc = parseStrict(shape.svg);
+      const elements = [...doc.getElementsByTagName('*')];
+      const classes = new Set(elements.flatMap(element => (element.getAttribute('class') || '').split(' ')).filter(Boolean));
+      const shapeIds = new Set(elements.map(element => element.getAttribute('id')).filter(Boolean));
+      const prefix = new RegExp(`^([a-z]{${width}})c$`).exec(doc.getElementsByTagName('use')[0].getAttribute('class'));
+
+      expect(prefix, `a ${width}-letter prefix on the classes of ${shape.name}: ${[...classes]}`).not.toBeNull();
+      prefixes.push(prefix[1]);
+
+      for (const name of classes) {
+        expect(seenClasses.get(name), `class «${name}» of ${shape.name} is also in ${seenClasses.get(name)}`).toBeUndefined();
+        seenClasses.set(name, shape.name);
+      }
+
+      // The selectors of the style element point to the classes of the shape
+      const selectors = [...doc.getElementsByTagName('style')[0].textContent.matchAll(/\.([\w-]+)/g)].map(match => match[1]);
+
+      expect(selectors.toSorted()).toStrictEqual([...classes].toSorted());
+
+      if (ids) {
+        expect(shapeIds.has(`${prefix[1]}p`), `id ${prefix[1]}p in ${shape.name}`).toBe(true);
+
+        for (const id of shapeIds) {
+          expect(seenIds.get(id), `id «${id}» of ${shape.name} is also in ${seenIds.get(id)}`).toBeUndefined();
+          seenIds.set(id, shape.name);
+        }
+      }
+
+      // The references resolve within the shape
+      const references = elements.map(element => element.getAttribute('href')).filter(Boolean).map(reference => reference.slice(1));
+
+      expect(references).toHaveLength(2);
+
+      for (const reference of references) {
+        expect(shapeIds.has(reference), `reference «${reference}» of ${shape.name} resolves within the shape`).toBe(true);
+      }
+    }
+
+    expect(new Set(prefixes).size).toBe(shapes.length);
+
+    return prefixes;
+  };
+
+  describe.each([
+    ['class names only', { namespaceIDs: false, namespaceClassnames: true }, false],
+    ['IDs and class names', { namespaceIDs: true, namespaceClassnames: true }, true]
+  ])('13c: with %s namespaced', (when, svg, ids) => {
+    it.each(['symbol', 'css'])('gives all shapes two-letter namespaces after the 27th shape was added to 26 (%s mode)', async mode => {
+      expect.hasAssertions();
+
+      const spriter = build(svg, NAMES(26));
+      const first = await withTimeout(spriter.compileAsync({ [mode]: true }));
+
+      expect(first.data[mode].shapes).toHaveLength(26);
+      expect(checkShapes(first.data[mode].shapes, 1, ids)).toHaveLength(26);
+
+      spriter.add('/base/s27.svg', 's27.svg', SOURCE);
+
+      const second = await withTimeout(spriter.compileAsync({ [mode]: true }));
+
+      expect(second.data[mode].shapes).toHaveLength(27);
+
+      const prefixes = checkShapes(second.data[mode].shapes, 2, ids);
+
+      // The same as if all 27 shapes had been there at the start
+      const fresh = await withTimeout(build(svg, NAMES(27)).compileAsync({ [mode]: true }));
+
+      expect(checkShapes(fresh.data[mode].shapes, 2, ids)).toStrictEqual(prefixes);
+      expect(text(second.result[mode].sprite)).toBe(text(fresh.result[mode].sprite));
+      expect(second.data[mode].shapes.map(shape => shape.svg)).toStrictEqual(fresh.data[mode].shapes.map(shape => shape.svg));
+    });
+  });
+});
+
+describe('fix 14: shapes keep their namespaces across compiles', () => {
+  const SOURCE = `<svg ${SVG_DECLARATION} viewBox="0 0 10 10"><style>.c{fill:red}</style><defs><path id="p" d="M0 0h10v10z"/></defs><use href="#p" class="c"/></svg>`;
+  const SORTED = ['a', 'b', 'c', 'd', 'e'];
+  const UNSORTED = ['d', 'a', 'e', 'c', 'b'];
+  // Namespacing switched on globally, or only in the sprite of the mode
+  const SCENARIOS = [
+    ['namespacing on globally', { svg: { namespaceIDs: true, namespaceClassnames: true }, symbol: true }],
+    ['namespacing off globally, on in the mode', { svg: { namespaceIDs: false, namespaceClassnames: false }, symbol: { svg: { namespaceIDs: true } } }]
+  ];
+
+  /**
+   * Create a spriter that records its shapes (through the sort callback, which sees each of them on every run)
+   *
+   * @param {object} svg                Global svg options
+   * @param {Array<string>} names       Shape names, in the order they are added
+   * @returns {{spriter: SVGSpriter, shapes: Map<string, object>, add: Function}}   Spriter, the shapes seen so far by name, and a function adding shapes
+   */
+  const build = (svg, names = []) => {
+    const shapes = new Map();
+    const spriter = new SVGSpriter({
+      log: false,
+      svg,
+      shape: {
+        transform: [],
+        sort: (shape1, shape2) => {
+          shapes.set(shape1.id, shape1);
+          shapes.set(shape2.id, shape2);
+
+          return shape1.id === shape2.id ? 0 : (shape1.id > shape2.id ? 1 : -1);
+        }
+      }
+    });
+    const add = more => {
+      for (const name of more) {
+        spriter.add(`/base/${name}.svg`, `${name}.svg`, SOURCE);
+      }
+    };
+
+    add(names);
+
+    return { spriter, shapes, add };
+  };
+
+  /**
+   * @param {object} files    Result of a compile run, keyed by mode key
+   * @returns {object}        Sprite contents, keyed by mode key
+   */
+  const spritesOf = files => Object.fromEntries(Object.entries(files).filter(([key]) => key !== 'shapes').map(([key, resources]) => [key, text(resources.sprite)]));
+
+  /**
+   * @param {object} data     Data of a compile run, keyed by mode key
+   * @returns {object}        `svg` of every shape, keyed by mode key
+   */
+  const shapeSVGsOf = data => Object.fromEntries(Object.entries(data).map(([key, mode]) => [key, mode.shapes.map(shape => shape.svg)]));
+
+  /**
+   * @param {object} data     Data of a compile run
+   * @param {string} [key]    Mode key
+   * @returns {object}        The namespace of every shape, read from the ID of its path, by shape name
+   */
+  const namespacesOf = (data, key = 'symbol') => Object.fromEntries(data[key].shapes.map(shape => [shape.name, /id="([a-z]*)p"/.exec(shape.svg)?.[1]]));
+
+  /**
+   * @param {object} spriter      Spriter
+   * @param {object} setup        Scenario setup: `svg` options and `symbol` mode config
+   * @returns {Promise<{result: object, data: object}>}   Compile outcome of the symbol mode
+   */
+  const compileSymbol = (spriter, setup) => withTimeout(spriter.compileAsync({ symbol: setup.symbol }));
+
+  describe.each(SCENARIOS)('14a: a repeated compile with %s', (when, setup) => {
+    it.each([
+      ['sorted', SORTED],
+      ['unsorted', UNSORTED]
+    ])('gives the same output without parsing a shape again, shapes added %s', async(order, names) => {
+      expect.hasAssertions();
+
+      const { spriter, shapes } = build(setup.svg, names);
+      const first = await compileSymbol(spriter, setup);
+      const firstSprites = spritesOf(first.result);
+      const firstSVGs = shapeSVGsOf(first.data);
+      const doms = new Map([...shapes].map(([name, shape]) => [name, shape.dom]));
+      const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+
+      expect(shapes.size).toBe(5);
+
+      const second = await compileSymbol(spriter, setup);
+
+      // The shapes are the same, with the same documents, and nothing was parsed
+      expect(parse).not.toHaveBeenCalled();
+
+      for (const [name, shape] of shapes) {
+        expect(shape.dom).toBe(doms.get(name));
+      }
+
+      expect(spritesOf(second.result)).toStrictEqual(firstSprites);
+      expect(shapeSVGsOf(second.data)).toStrictEqual(firstSVGs);
+      // The ones of the first run still read the same
+      expect(shapeSVGsOf(first.data)).toStrictEqual(firstSVGs);
+      expect(new Set(Object.values(namespacesOf(second.data))).size).toBe(5);
+    });
+  });
+
+  describe.each(SCENARIOS)('14b: shapes added after a compile, with %s', (when, setup) => {
+    it.each([
+      ['sort before and between', ['a', 'd']],
+      ['sort after', ['h', 'i']],
+      ['sort between and after', ['f', 'h']],
+      ['in reverse order', ['i', 'a', 'd']]
+    ])('keeps the namespaces of the earlier shapes and equals a fresh spriter, new shapes that %s', async(when2, added) => {
+      expect.hasAssertions();
+
+      const earlier = ['c', 'e', 'g'];
+      const { spriter, add } = build(setup.svg, earlier);
+      const first = await compileSymbol(spriter, setup);
+      const before = namespacesOf(first.data);
+
+      expect(Object.keys(before).toSorted()).toStrictEqual(earlier);
+
+      add(added);
+
+      const second = await compileSymbol(spriter, setup);
+      const after = namespacesOf(second.data);
+
+      expect(Object.keys(after).toSorted()).toStrictEqual([...earlier, ...added].toSorted());
+      // Five (or four) distinct ones
+      expect(new Set(Object.values(after)).size).toBe(earlier.length + added.length);
+
+      for (const name of earlier) {
+        expect(after[name]).toBe(before[name]);
+      }
+
+      const fresh = build(setup.svg, [...earlier, ...added]);
+      const freshRun = await compileSymbol(fresh.spriter, setup);
+
+      expect(spritesOf(second.result)).toStrictEqual(spritesOf(freshRun.result));
+      expect(shapeSVGsOf(second.data)).toStrictEqual(shapeSVGsOf(freshRun.data));
+
+      // Another run, now that the shape list is sorted, changes nothing
+      const third = await compileSymbol(spriter, setup);
+
+      expect(namespacesOf(third.data)).toStrictEqual(after);
+      expect(spritesOf(third.result)).toStrictEqual(spritesOf(second.result));
+    });
+
+    it('keeps the namespaces over several rounds of added shapes', async() => {
+      expect.hasAssertions();
+
+      const { spriter, add } = build(setup.svg, ['c', 'e', 'g']);
+      const first = await compileSymbol(spriter, setup);
+
+      add(['a', 'd']);
+
+      const second = await compileSymbol(spriter, setup);
+
+      add(['b', 'z']);
+
+      const third = await compileSymbol(spriter, setup);
+
+      expect(namespacesOf(third.data)).toStrictEqual({ ...namespacesOf(first.data), ...namespacesOf(second.data), ...Object.fromEntries(['b', 'z'].map((name, index) => [name, String.fromCharCode(97 + 5 + index)])) });
+
+      const fresh = await compileSymbol(build(setup.svg, ['c', 'e', 'g', 'a', 'd', 'b', 'z']).spriter, setup);
+
+      expect(spritesOf(third.result)).toStrictEqual(spritesOf(fresh.result));
+    });
+  });
+
+  describe.each(SCENARIOS)('14c: compiling another mode first, with %s', (when, setup) => {
+    it.each([
+      ['sorted', SORTED],
+      ['unsorted', UNSORTED]
+    ])('gives the symbol sprite of a fresh spriter, shapes added %s', async(order, names) => {
+      expect.hasAssertions();
+
+      const { spriter } = build(setup.svg, names);
+
+      await withTimeout(spriter.compileAsync({ css: true }));
+
+      const second = await compileSymbol(spriter, setup);
+      const fresh = await compileSymbol(build(setup.svg, names).spriter, setup);
+
+      expect(spritesOf(second.result)).toStrictEqual(spritesOf(fresh.result));
+      expect(shapeSVGsOf(second.data)).toStrictEqual(shapeSVGsOf(fresh.data));
+      expect(new Set(Object.values(namespacesOf(second.data))).size).toBe(5);
+    });
+  });
+
+  describe.each(SCENARIOS)('14d: the first compile with %s', (when, setup) => {
+    it('assigns the namespaces in the order the shapes were added', async() => {
+      expect.hasAssertions();
+
+      const { spriter } = build(setup.svg, ['b', 'a']);
+      const { data } = await compileSymbol(spriter, setup);
+
+      expect(namespacesOf(data)).toStrictEqual({ b: 'a', a: 'b' });
+    });
+
+    it('does so in a longer unsorted order, and again in the next compile', async() => {
+      expect.hasAssertions();
+
+      const { spriter } = build(setup.svg, UNSORTED);
+      const expected = Object.fromEntries(UNSORTED.map((name, index) => [name, String.fromCharCode(97 + index)]));
+
+      expect(namespacesOf((await compileSymbol(spriter, setup)).data)).toStrictEqual(expected);
+      expect(namespacesOf((await compileSymbol(spriter, setup)).data)).toStrictEqual(expected);
+    });
+  });
+
+  describe.each([
+    ['namespacing on globally', { namespaceIDs: true }],
+    ['namespacing off globally, on in the mode', { namespaceIDs: false, namespaceClassnames: false }]
+  ])('14e: distributed copies, with %s', (when, svg) => {
+    const align = path.join(paths.fixtures, 'yaml/align.mixed.yaml');
+    const modeSVG = svg.namespaceIDs ? undefined : { namespaceIDs: true };
+
+    it('are given no namespace and do not disturb the order across two compiles', async() => {
+      expect.hasAssertions();
+
+      const seen = new Set();
+      const spriter = new SVGSpriter({
+        log: false,
+        svg,
+        shape: {
+          align,
+          dimension: { maxWidth: 200, maxHeight: 200 },
+          sort: (shape1, shape2) => {
+            seen.add(shape1);
+            seen.add(shape2);
+
+            return shape1.id === shape2.id ? 0 : (shape1.id > shape2.id ? 1 : -1);
+          }
+        }
+      });
+      const modeConfig = { css: { layout: 'vertical', ...(modeSVG ? { svg: modeSVG } : {}) } };
+
+      // Added in an order that is not the sorted one
+      addFixtureFiles(spriter, ['weather-storm.svg', 'weather-clear.svg', 'weather-snow.svg'], cwdCss);
+
+      const first = await withTimeout(spriter.compileAsync(modeConfig));
+      const copies = [...seen].filter(shape => shape.master);
+      const masters = [...seen].filter(shape => !shape.master);
+      const firstNamespaces = new Map(masters.map(shape => [shape.id, shape._namespace]));
+
+      expect(copies.length).toBeGreaterThan(0);
+      expect(masters).toHaveLength(3);
+      expect([...firstNamespaces.values()].toSorted()).toStrictEqual(['a', 'b', 'c']);
+      expect(firstNamespaces.get('weather-storm')).toBe('a');
+
+      for (const copy of copies) {
+        expect(copy._namespace).toBeNull();
+        expect(copy._namespaced).toBe(false);
+      }
+
+      const second = await withTimeout(spriter.compileAsync(modeConfig));
+
+      expect(new Map(masters.map(shape => [shape.id, shape._namespace]))).toStrictEqual(firstNamespaces);
+
+      for (const copy of copies) {
+        expect(copy._namespace).toBeNull();
+        expect(copy._namespaced).toBe(false);
+      }
+
+      expect(text(second.result.css.sprite)).toBe(text(first.result.css.sprite));
+      expect(shapeSVGsOf(second.data)).toStrictEqual(shapeSVGsOf(first.data));
+    });
+  });
+
+  describe.each(SCENARIOS)('14f: a shape whose namespace was changed from outside, with %s', (when, setup) => {
+    it('carries its assigned namespace again after the next compile', async() => {
+      expect.hasAssertions();
+
+      const { spriter, shapes } = build(setup.svg, UNSORTED);
+      const first = await compileSymbol(spriter, setup);
+      const sprites = spritesOf(first.result);
+      const before = namespacesOf(first.data);
+      const shape = shapes.get('e');
+
+      shape.resetNamespace();
+      shape.setNamespace('zz');
+
+      expect(shape._namespace).toBe('zz');
+
+      const second = await compileSymbol(spriter, setup);
+
+      expect(shape._namespace).toBe(before.e);
+      expect(namespacesOf(second.data)).toStrictEqual(before);
+      expect(spritesOf(second.result)).toStrictEqual(sprites);
+      expect(text(second.result.symbol.sprite)).not.toContain('zz');
     });
   });
 });

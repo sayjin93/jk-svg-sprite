@@ -113,6 +113,38 @@ describe('testing svg SVGSpriterConfig.constructor', () => {
     expect(config.svg.precision).toBe(-1);
   });
 
+  describe('testing svg.precision values', () => {
+    it.each([
+      [0, 0],
+      ['0', 0],
+      [3, 3],
+      ['2.5', 2],
+      [2.9, 2],
+      [-1, -1],
+      [-0.5, -1],
+      ['-3', -1],
+      [null, -1],
+      ['', -1],
+      ['abc', -1],
+      [Number.NaN, -1],
+      [undefined, -1]
+    ])('should turn %j into %j', (precision, expected) => {
+      expect.hasAssertions();
+
+      const config = new SVGSpriterConfig({ svg: { precision } });
+
+      expect(config.svg.precision).toBe(expected);
+    });
+
+    it('should turn a missing precision into -1', () => {
+      expect.hasAssertions();
+
+      const config = new SVGSpriterConfig({ svg: {} });
+
+      expect(config.svg.precision).toBe(-1);
+    });
+  });
+
   describe('testing svg.transform', () => {
     it('should set empty array if not provided', () => {
       expect.hasAssertions();

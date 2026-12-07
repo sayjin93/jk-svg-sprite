@@ -2,6 +2,28 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* A global `svg.precision` of `0` now gives integer positions, as it already did in a mode's own
+  `svg` object. It used to be treated as missing and meant full precision. A non-numeric value
+  now means full precision instead of producing `NaN`.
+* Class names no longer clash after shapes are added to a spriter that has already compiled.
+  With `namespaceIDs` off and `namespaceClassnames` on, growing past 26 shapes left the earlier
+  shapes with their one-letter prefix while new ones got a two-letter prefix, and the two could
+  collide. `shape.resetNamespace()` now undoes the namespacing whatever options were used.
+* Compiling the same spriter again now gives the same output when a mode turns namespacing on
+  while it is off globally. Shapes used to swap namespaces between runs unless they had been
+  added in ID order.
+
+### Changed
+
+* On a second or later compile, shapes keep the namespace they got in the first one, and shapes
+  added in between take the next free ones. When the namespaces grow longer (more than 26
+  shapes), they are reassigned in the order the shapes were added rather than in ID order. The
+  output of a first compile is unchanged.
+
 ## 1.3.0 — 2026-12-07
 
 ### Fixed

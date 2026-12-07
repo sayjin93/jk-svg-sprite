@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import File from 'vinyl';
 import { DOMParser, XMLSerializer } from '@xmldom/xmldom';
 import SVGShape from '../../../lib/core/shape.js';
+import SVGSpriter from '../../../lib/index.js';
 import * as csso from 'csso';
 import NotPermittedError from '../../../lib/core/errors/not-permitted-error.js';
 
@@ -577,6 +578,23 @@ describe('testing setNamespace() with the svg options of a sprite', () => {
   });
 });
 
+const COMPILED_SOURCE = svg('<style>.c{fill:red}#p{stroke:blue}</style><defs><path id="p" d="M0 0h10v10z"/></defs><use xlink:href="#p" class="c d"/>', 'viewBox="0 0 10 10"');
+
+/**
+ * Compile a real spriter with one shape and return that shape, namespaced as the options say
+ *
+ * @param {object} svgConfig        Global `svg` options
+ * @returns {Promise<SVGShape>}     Complemented shape, which got the namespace `a`
+ */
+const compiledShape = async svgConfig => {
+  const spriter = new SVGSpriter({ log: false, svg: svgConfig, shape: { transform: [] } });
+
+  spriter.add('/base/shape.svg', 'shape.svg', COMPILED_SOURCE);
+  await spriter.compileAsync({ symbol: true });
+
+  return spriter._shapes[0];
+};
+
 describe('testing resetNamespace()', () => {
   it('should not change _namespaced if it is already not namespaced', () => {
     expect.hasAssertions();
@@ -588,15 +606,17 @@ describe('testing resetNamespace()', () => {
     expect(shape._namespaced).toBe(false);
   });
 
-  it('should not change _namespaced if this.spriter.config.svg.namespaceIDs is falsy', () => {
+  it('should reset _namespaced even if this.spriter.config.svg.namespaceIDs is falsy', async() => {
     expect.hasAssertions();
 
-    const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
-    shape.spriter.config.svg.namespaceIDs = false;
-    shape._namespaced = true;
-    shape.resetNamespace();
+    // Only the class names are namespaced, so that namespaceIDs is falsy
+    const shape = await compiledShape({ namespaceIDs: false, namespaceClassnames: true });
 
     expect(shape._namespaced).toBe(true);
+
+    shape.resetNamespace();
+
+    expect(shape._namespaced).toBe(false);
   });
 
   it('should change _namespaced if it is namespaced and this.spriter.config.svg.namespaceIDs is truthy', () => {
@@ -609,5 +629,142 @@ describe('testing resetNamespace()', () => {
     shape.resetNamespace();
 
     expect(shape._namespaced).toBe(false);
+  });
+});
+
+describe('testing resetNamespace() of a complemented shape', () => {
+  const CLASSES_ONLY = { namespaceIDs: false, namespaceClassnames: true };
+  const IDS_ONLY = { namespaceIDs: true, namespaceClassnames: false };
+  const BOTH = { namespaceIDs: true, namespaceClassnames: true };
+  const NOTHING = { namespaceIDs: false, namespaceClassnames: false };
+
+  /**
+   * @param {SVGShape} shape      Shape
+   * @returns {Array<string>}     `class` attributes of the `use` elements
+   */
+  const classesOf = shape => [...shape.dom.getElementsByTagName('use')].map(use => use.getAttribute('class'));
+
+  it('should restore class names and selectors when only the class names were namespaced', async() => {
+    expect.hasAssertions();
+
+    const shape = await compiledShape(CLASSES_ONLY);
+    const style = () => shape.dom.getElementsByTagName('style')[0].textContent;
+
+    expect(shape._namespaced).toBe(true);
+    expect(classesOf(shape)).toStrictEqual(['ac ad']);
+    expect(style()).toBe('.ac{fill:red}#p{stroke:blue}');
+
+    const namespacedDom = shape.dom;
+
+    shape.resetNamespace();
+
+    expect(shape._namespaced).toBe(false);
+    expect(shape.dom).not.toBe(namespacedDom);
+    expect(classesOf(shape)).toStrictEqual(['c d']);
+    expect(style()).toBe('.c{fill:red}#p{stroke:blue}');
+    expect(serialize(shape.dom)).toBe(serialize(new DOMParser().parseFromString(shape.svg.ready, 'text/xml')));
+  });
+
+  it.each([
+    ['class names only', CLASSES_ONLY],
+    ['IDs only', IDS_ONLY],
+    ['IDs and class names', BOTH]
+  ])('should clear the recorded state of a shape namespaced with %s', async(name, options) => {
+    expect.hasAssertions();
+
+    const shape = await compiledShape(options);
+
+    expect(shape._namespaced).toBe(true);
+    expect(shape._namespace).toBe('a');
+    expect(shape._namespaceKey).not.toBe('');
+
+    shape.resetNamespace();
+
+    expect(shape._namespaced).toBe(false);
+    expect(shape._namespace).toBeNull();
+    expect(shape._namespaceKey).toBe('');
+    expect(shape._namespaceVariants).toBeNull();
+    // Back to the source
+    expect(shape.dom.getElementsByTagName('path')[0].getAttribute('id')).toBe('p');
+    expect(classesOf(shape)).toStrictEqual(['c d']);
+  });
+
+  it('should restore a document with IDs namespaced and references rewritten', async() => {
+    expect.hasAssertions();
+
+    const shape = await compiledShape(BOTH);
+    const use = () => shape.dom.getElementsByTagName('use')[0];
+
+    expect(use().getAttribute('xlink:href')).toBe('#ap');
+
+    shape.resetNamespace();
+
+    expect(use().getAttribute('xlink:href')).toBe('#p');
+    expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe('.c{fill:red}#p{stroke:blue}');
+  });
+
+  it('should drop the document variants namespaced for other sprite options', async() => {
+    expect.hasAssertions();
+
+    // Namespaced for the global options (nothing), but the sprite of a mode wants IDs namespaced
+    const shape = await compiledShape(NOTHING);
+
+    shape._getNamespacedDOM({ namespaceIDs: true });
+
+    expect(shape._namespaceVariants).not.toBeNull();
+
+    shape.resetNamespace();
+
+    expect(shape._namespaceVariants).toBeNull();
+    expect(shape._namespace).toBeNull();
+  });
+
+  it('should not parse a shape again that is not namespaced, but forget its namespace', async() => {
+    expect.hasAssertions();
+
+    const shape = await compiledShape(NOTHING);
+    const dom = shape.dom;
+
+    expect(shape._namespaced).toBe(false);
+    // Recorded for the sprites that namespace on their own
+    expect(shape._namespace).toBe('a');
+
+    shape.resetNamespace();
+
+    expect(shape.dom).toBe(dom);
+    expect(shape._namespaced).toBe(false);
+    expect(shape._namespace).toBeNull();
+    expect(shape._namespaceKey).toBe('');
+    expect(shape._namespaceVariants).toBeNull();
+  });
+
+  it.each([
+    ['class names only', CLASSES_ONLY, ['zzc zzd'], '.zzc{fill:red}#p{stroke:blue}', 'p'],
+    ['IDs only', IDS_ONLY, ['c d'], '.c{fill:red}#zzp{stroke:blue}', 'zzp'],
+    ['IDs and class names', BOTH, ['zzc zzd'], '.zzc{fill:red}#zzp{stroke:blue}', 'zzp']
+  ])('should apply the next namespace after a reset (%s)', async(name, options, classes, css, id) => {
+    expect.hasAssertions();
+
+    const shape = await compiledShape(options);
+
+    shape.resetNamespace();
+    shape.setNamespace('zz');
+
+    expect(shape._namespaced).toBe(true);
+    expect(shape._namespace).toBe('zz');
+    expect(classesOf(shape)).toStrictEqual(classes);
+    expect(shape.dom.getElementsByTagName('style')[0].textContent).toBe(css);
+    expect(shape.dom.getElementsByTagName('path')[0].getAttribute('id')).toBe(id);
+  });
+
+  it('should leave a namespaced shape alone without a reset: setNamespace() is a no-op', async() => {
+    expect.hasAssertions();
+
+    const shape = await compiledShape(CLASSES_ONLY);
+
+    shape.setNamespace('zz');
+
+    expect(shape._namespace).toBe('a');
+    expect(classesOf(shape)).toStrictEqual(['ac ad']);
   });
 });

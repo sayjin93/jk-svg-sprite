@@ -626,7 +626,7 @@ export interface SVGShape {
    * @throws Error if called before `complement()`.
    */
   setNamespace(ns: string, svgConfig?: Pick<SvgConfig, 'namespaceIDs' | 'namespaceClassnames' | 'namespaceIDPrefix'>): void;
-  /** Undo `setNamespace()` by re-parsing `svg.ready`. */
+  /** Undo `setNamespace()`: a namespaced shape is re-parsed from `svg.ready` and its recorded namespace is forgotten. */
   resetNamespace(): void;
   /** Split the shape into one copy per alignment; returns this shape followed by its copies. */
   distribute(): SVGShape[];
