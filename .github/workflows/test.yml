@@ -47,6 +47,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Check type declarations
+        run: npm run test:types
+
       # The visual regression specs rasterise sprites in Chromium. npm does not
       # run playwright's postinstall browser download, so fetch it explicitly.
       - name: Install Chromium for visual regression tests

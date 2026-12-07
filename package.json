@@ -36,10 +36,14 @@
   "author": "Jurgen Kruja (https://github.com/sayjin93)",
   "type": "module",
   "exports": {
-    ".": "./lib/index.js",
+    ".": {
+      "types": "./lib/index.d.ts",
+      "default": "./lib/index.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
   "bin": {
     "jk-svg-sprite": "bin/jk-svg-sprite.js"
   },
@@ -56,13 +60,15 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:types": "tsc -p tsconfig.json",
     "lint": "eslint .",
     "fix": "eslint . --fix",
     "example": "node example.js",
-    "prepublishOnly": "npm run lint && npm test"
+    "prepublishOnly": "npm run lint && npm run test:types && npm test"
   },
   "dependencies": {
     "@resvg/resvg-js": "^2.6.2",
+    "@types/vinyl": "^2.0.12",
     "@xmldom/xmldom": "^0.9.12",
     "css-selector-parser": "^3.3.0",
     "csso": "^5.0.5",
@@ -75,6 +81,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
     "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
@@ -84,6 +91,7 @@
     "pngjs": "^7.0.0",
     "sass": "^1.108.2",
     "stylus": "^0.64.0",
+    "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }
 }

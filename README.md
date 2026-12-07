@@ -27,6 +27,7 @@ import SVGSpriter from 'jk-svg-sprite';
 * [Installation](#installation)
 * [Getting started](#getting-started)
   * [Usage pattern](#usage-pattern)
+  * [TypeScript](#typescript)
   * [Standard API](docs/api.md)
 * [Configuration basics](#configuration-basics)
   * [General configuration options](#general-configuration-options)
@@ -105,6 +106,35 @@ for (const mode of Object.values(result)) {
 ```
 
 As you can see, big parts of the above are dealing with disk I/O — *jk-svg-sprite* deliberately leaves file access to you. See the [standard API](docs/api.md) for the full interface.
+
+
+### TypeScript
+
+The package ships its own type declarations, so there is nothing extra to install. The configuration, the compile results and the `shape` argument of custom transforms are all typed:
+
+```ts
+import SVGSpriter, { type Config, type ShapeTransformCallback } from 'jk-svg-sprite';
+
+const logSize: ShapeTransformCallback = (shape, spriter, callback) => {
+  spriter.info(`${shape.id}: ${shape.getSVG(false).length} bytes`);
+  callback();
+};
+
+const config: Config = {
+  shape: { transform: ['svgo', logSize] },
+  mode: {
+    css: { render: { css: true } },
+    symbol: { inline: true }
+  }
+};
+
+const spriter = new SVGSpriter(config);
+/* spriter.add(...) */
+const { result } = await spriter.compileAsync();
+const sprite = result.css.sprite; // a vinyl `File`
+```
+
+All types are exported by name (`Config`, `Modes`, `CssModeConfig`, `SVGShape`, `CompileResult`, `TemplateData` and so on); see [lib/index.d.ts](lib/index.d.ts) for the full list. The declarations describe this package, not upstream *svg-sprite*, so `@types/svg-sprite` is not needed and should not be used with it.
 
 
 ## Configuration basics

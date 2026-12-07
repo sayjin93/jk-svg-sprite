@@ -2,6 +2,27 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+* TypeScript declarations. The package now ships `lib/index.d.ts`, which types the configuration,
+  the spriter methods, the compile results, the templating data and the `shape` object passed to
+  custom transforms. All types are exported by name, for example `Config`, `Modes`, `SVGShape`
+  and `CompileResult`. They describe this package rather than upstream *svg-sprite*, so
+  `@types/svg-sprite` is not needed.
+
+### Fixed
+
+* `compile()` called without a callback no longer throws `null` after a successful run. It used
+  to throw on every call, which also kept the `compiled` event from being emitted.
+
+### Maintenance
+
+* Added `@types/vinyl` as a dependency, so that the vinyl `File` type in the declarations
+  resolves for consumers.
+* The declarations are type-checked in CI and before publishing (`npm run test:types`).
+
 ## 1.1.0 — 2026-12-07
 
 ### Changed
