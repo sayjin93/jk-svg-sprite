@@ -331,18 +331,29 @@ export const rejectedMore: Config[] = [
   { mode: { css: 'yes' } }
 ];
 
-// A per-mode `svg.transform` must be an array (a single function is only allowed globally)
+// A per-mode `svg.transform` takes the same forms as the global one: a function or an array of
+// functions. It replaces the global list for that mode (an empty array turns it off).
 export const perModeTransform: Config = {
   svg: { transform: svg => svg },
   mode: {
-    css: {
-      svg: {
-        // @ts-expect-error per-mode svg.transform must be an array
-        transform: (svg: string) => svg
-      }
-    }
+    css: { svg: { transform: (svg: string) => svg } },
+    symbol: { svg: { transform: [svg => svg, (svg: string) => svg.trim()] } },
+    defs: { svg: { transform: [] } },
+    stack: { svg: { namespaceIDs: false } },
+    myView: { mode: 'view', svg: { transform: svg => svg.trim() } }
   }
 };
+
+export const perModeTransformRejected: Config[] = [
+  { mode: { symbol: { svg: {
+    // @ts-expect-error per-mode svg.transform must be a function or an array of functions
+    transform: 'x' } } } },
+  { mode: { css: { svg: {
+    // @ts-expect-error per-mode svg.transform must be a function or an array of functions
+    transform: 42 } } } },
+  // @ts-expect-error per-mode svg.transform entries must be functions
+  { mode: { stack: { svg: { transform: ['x'] } } } }
+];
 
 /* -------------------------------------------------------------------------- */
 /* Criterion 5 (config side): all documented forms of shape.transform         */
@@ -383,26 +394,30 @@ export const exactParams: ShapeTransform[] = [
   (shape, spriter, callback) => {
     type _Shape = Expect<Equal<typeof shape, SVGShape>>;
     type _Spriter = Expect<Equal<typeof spriter, SVGSpriter>>;
-    type _Callback = Expect<Equal<typeof callback, (error?: Error | null) => void>>;
+    type _Callback = Expect<Equal<typeof callback, (error?: Error | null | false) => void>>;
     callback();
   },
   { custom: (shape, spriter, callback) => {
     type _Shape = Expect<Equal<typeof shape, SVGShape>>;
     type _Spriter = Expect<Equal<typeof spriter, SVGSpriter>>;
-    type _Callback = Expect<Equal<typeof callback, (error?: Error | null) => void>>;
+    type _Callback = Expect<Equal<typeof callback, (error?: Error | null | false) => void>>;
     callback(new Error('x'));
   } }
 ];
 
-// The callback accepts no argument, null, or an Error ...
+// The callback accepts no argument, null, an Error ...
 export const callbackArgs: ShapeTransformCallback = (_shape, _spriter, callback) => {
   callback();
   callback(null);
   callback(undefined);
   callback(new Error('failed'));
-  // ... and rejects a string
+  // ... or `false`, which drops the shape
+  callback(false);
+  // ... and rejects a string or `true`
   // @ts-expect-error a string is not an Error
   callback('failed');
+  // @ts-expect-error only `false` drops the shape, `true` is not allowed
+  callback(true);
 };
 
 // `shape.transform` as a whole

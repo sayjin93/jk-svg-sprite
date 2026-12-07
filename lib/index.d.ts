@@ -132,12 +132,17 @@ export interface ShapeSpacingConfig {
 }
 
 /**
- * Custom shape transformation. Must call `callback` exactly once, with an error or nothing.
+ * Custom shape transformation. Must call `callback` exactly once.
  */
 export type ShapeTransformCallback = (
   shape: SVGShape,
   spriter: SVGSpriter,
-  callback: (error?: Error | null) => void
+  /**
+   * Call with nothing (or `null`) to continue, with an error to skip the shape and log the error,
+   * or with `false` to drop the shape silently: it is left out of the sprites, logged at `verbose`
+   * level only, and the remaining transforms are not run for it.
+   */
+  callback: (error?: Error | null | false) => void
 ) => void;
 
 /**
@@ -248,16 +253,6 @@ export interface SvgConfig {
   transform?: SvgTransform | SvgTransform[];
 }
 
-/**
- * Per-mode override of the sprite SVG options.
- *
- * `transform` must be an array here: its entries replace the global transforms at the same index.
- */
-interface ModeSvgConfig extends Omit<SvgConfig, 'transform'> {
-  /** Post-processing callbacks; entries replace the global `svg.transform` entries at the same index. */
-  transform?: SvgTransform[];
-}
-
 /* -------------------------------------------------------------------------- */
 /* Mode configuration                                                         */
 /* -------------------------------------------------------------------------- */
@@ -349,8 +344,12 @@ export interface BaseModeConfig {
   example?: boolean | TemplateConfig;
   /** Templating variables for this mode only, merged over the global `variables`. */
   variables?: Record<string, unknown>;
-  /** Sprite SVG options for this mode, merged over the global `svg` options. */
-  svg?: ModeSvgConfig;
+  /**
+   * Sprite SVG options for this mode, merged over the global `svg` options.
+   * A `transform` given here replaces the global `svg.transform` list for this mode
+   * entirely (an empty array disables it); without one the mode uses the global list.
+   */
+  svg?: SvgConfig;
 }
 
 /**

@@ -219,7 +219,7 @@ To use a custom callback for transforming a shape's SVG, pass a function with th
 }
 ```
 
-The transformation name (`"custom"` in this case) is of no significance. Please see `lib/core/shape.js` to learn about what you can do with the shape object.
+The transformation name (`"custom"` in this case) is of no significance. Call `callback(error)` with an error to skip the shape and log the error, or `callback(false)` to drop the shape without reporting an error; in both cases the remaining transformations are not run for it. Please see `lib/core/shape.js` to learn about what you can do with the shape object.
 
 
 #### Miscellaneous shape options
@@ -234,7 +234,7 @@ Property         | Type      | Default     | Description                |
 
 ### Sprite SVG options
 
-The `svg` object holds common options that apply to each SVG sprite created. The common options might be overridden by mode configurations ([see below](#output-modes)).
+The `svg` object holds common options that apply to each SVG sprite created. The common options might be overridden by mode configurations ([see below](#output-modes)) through a `svg` object of their own, e.g. `mode.symbol.svg.xmlDeclaration`. A mode's `svg.transform` replaces the global list of callbacks for that mode instead of adding to it.
 
 Property         | Type      | Default     | Description                |
 ------------------------ | --------------- | ------------- | ------------------------------------------ |

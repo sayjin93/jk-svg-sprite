@@ -82,4 +82,6 @@ expect.extend({
 // one. The comparison helpers already call `launchBrowser()` on demand (and it
 // caches), so the eager launch is dropped; `closeBrowser` is a no-op when no
 // browser was ever started.
-afterAll(closeBrowser);
+// Closing Chromium can take well over the default 10 s hook timeout when many
+// test files shut their browsers down at once.
+afterAll(closeBrowser, 60_000);

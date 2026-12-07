@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import File from 'vinyl';
-import SVGSpriterQueue from '../../lib/core/queue.js';
+import SVGSpriterQueue, { SHAPE_DROPPED } from '../../lib/core/queue.js';
 import Shape from '../../lib/core/shape.js';
 
 vi.mock('../../lib/core/shape.js');
@@ -200,6 +200,78 @@ describe('testing Queue', () => {
         expect(queue.emit).toHaveBeenCalledWith('empty');
       });
     });
+
+    describe('with SHAPE_DROPPED', () => {
+      const TEST_FILE = new File({ path: '/base/sub/file.svg', base: '/base/' });
+      const RELATIVE_PATH = path.join('sub', 'file.svg');
+
+      beforeEach(() => {
+        spriter.error = vi.fn();
+        spriter.verbose = vi.fn();
+      });
+
+      it('should be a symbol, so that it is truthy and cannot clash with an error', () => {
+        expect.hasAssertions();
+
+        expect(typeof SHAPE_DROPPED).toBe('symbol');
+      });
+
+      it('should log the relative path at verbose level and not as an error', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        queue.remove(SHAPE_DROPPED, undefined, TEST_FILE);
+
+        expect(spriter.verbose).toHaveBeenCalledTimes(1);
+        expect(spriter.verbose).toHaveBeenCalledWith('Skipping "%s" (dropped by a transform)', RELATIVE_PATH);
+        expect(spriter.error).not.toHaveBeenCalled();
+      });
+
+      it('should not add or distribute a shape', () => {
+        expect.hasAssertions();
+
+        const shape = { distribute: vi.fn(() => ([...TEST_DISTRIBUTE])) };
+
+        queue.active = 2;
+        queue.remove(SHAPE_DROPPED, undefined, TEST_FILE);
+        queue.remove(SHAPE_DROPPED, shape, TEST_FILE);
+
+        expect(spriter._shapes).toStrictEqual([]);
+        expect(shape.distribute).not.toHaveBeenCalled();
+      });
+
+      it('should decrement the active count', () => {
+        expect.hasAssertions();
+
+        queue.active = 3;
+        queue.remove(SHAPE_DROPPED, undefined, TEST_FILE);
+
+        expect(queue.active).toBe(2);
+      });
+
+      it('should emit "remove" if other shapes are still active', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        vi.spyOn(queue, 'emit');
+        queue.remove(SHAPE_DROPPED, undefined, TEST_FILE);
+
+        expect(queue.emit).toHaveBeenCalledTimes(1);
+        expect(queue.emit).toHaveBeenCalledWith('remove');
+      });
+
+      it('should emit "empty" if it was the last active shape', () => {
+        expect.hasAssertions();
+
+        queue.active = 1;
+        vi.spyOn(queue, 'emit');
+        queue.remove(SHAPE_DROPPED, undefined, TEST_FILE);
+
+        expect(queue.active).toBe(0);
+        expect(queue.emit).toHaveBeenCalledTimes(1);
+        expect(queue.emit).toHaveBeenCalledWith('empty');
+      });
+    });
   });
 
   describe('testing process()', () => {
@@ -316,6 +388,27 @@ describe('testing Queue', () => {
 
         expect(TEST_SHAPE.complement).not.toHaveBeenCalled();
         expect(queue.remove).toHaveBeenCalledWith(TEST_ERROR, undefined, TEST_FILE);
+      });
+
+      it('should pass a dropped shape on to remove() and skip complementing', async() => {
+        expect.hasAssertions();
+
+        const TEST_FILE = new File({ path: '/base/file', base: '/base/' });
+        const TEST_SHAPE = { complement: vi.fn() };
+        spriter._transformShape.mockImplementation((shape, cb) => cb(SHAPE_DROPPED));
+        queue._files = [1];
+        queue.active = 2;
+        vi.spyOn(queue._files, 'shift').mockReturnValueOnce(TEST_FILE);
+        Shape.mockImplementation(function() {
+          return TEST_SHAPE;
+        });
+        vi.spyOn(queue, 'remove').mockImplementation(() => {});
+
+        queue.process();
+        await new Promise(setImmediate);
+
+        expect(TEST_SHAPE.complement).not.toHaveBeenCalled();
+        expect(queue.remove).toHaveBeenCalledWith(SHAPE_DROPPED, undefined, TEST_FILE);
       });
 
       it('should not increase active call _spriter.error and emit "remove" event if error occured', async() => {

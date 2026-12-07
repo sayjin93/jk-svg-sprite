@@ -1,14 +1,18 @@
 /**
- * End-to-end tests for five bug fixes, run against real spriters and real DOMs:
+ * End-to-end tests for bug fixes, run against real spriters and real DOMs:
  *
  * 1. a failing shape transform (or complement) skips the shape instead of aborting the run (queue.js)
  * 2. `fileSize` is provided per mode, for the modes that render an example (layouter.js)
  * 3. no redundant `xmlns` declarations below `<symbol>` and below elements that declare nothing (shape.js)
  * 4. a distributed copy serialized standalone is well-formed XML (shape.js)
  * 5. an XLink `href` written with a non-`xlink` prefix is rewritten in place by `setNamespace()` (shape.js)
+ * 6. a shape transform calling back with `false` drops the shape instead of hanging the run (index.js, queue.js)
+ * 7. a per-mode `svg.transform` takes a function or an array and replaces the global list (config.js, layouter.js)
+ * 8. defs/symbol/stack sprites know their mode key (mode/standalone.js)
  */
 
 import path from 'node:path';
+import { format } from 'node:util';
 import { DOMParser } from '@xmldom/xmldom';
 import SVGSpriter from '../../lib/index.js';
 import { addFixtureFiles } from '../helpers/add-files.js';
@@ -55,6 +59,58 @@ const createSpriter = config => {
   vi.spyOn(spriter, 'error');
 
   return spriter;
+};
+
+/**
+ * Create a logger that records every message, in the shape the spriter recognises as a logger
+ *
+ * @returns {object}    Logger with a `messages(level)` accessor
+ */
+const createCapturingLogger = () => {
+  const entries = [];
+  const record = level => (...args) => {
+    entries.push({ level, message: format(...args) });
+  };
+
+  return {
+    level: 'debug',
+    transports: [],
+    log: (level, ...args) => record(level)(...args),
+    error: record('error'),
+    warn: record('warn'),
+    info: record('info'),
+    verbose: record('verbose'),
+    debug: record('debug'),
+    messages: level => entries.filter(entry => entry.level === level).map(entry => entry.message)
+  };
+};
+
+/**
+ * Fail fast instead of hanging the suite if the promise never settles
+ *
+ * @param {Promise} promise   Promise
+ * @param {number} ms         Time to wait
+ * @returns {Promise}         Promise that settles with the original one or rejects after `ms`
+ */
+const withTimeout = (promise, ms = 5000) => {
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`timed out after ${ms} ms: the run did not finish (hang)`)), ms);
+  });
+
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+};
+
+/**
+ * @param {Function} fn   Function expected to throw
+ * @returns {any}         The thrown value, or `undefined` if nothing was thrown
+ */
+const catchError = fn => {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
 };
 
 afterEach(() => {
@@ -493,5 +549,549 @@ describe('bug 5: an XLink href with a non-xlink prefix is rewritten in place', (
     const path = shape.getElementsByTagNameNS(SVG_NS, 'path').item(0);
 
     expect(findUse(shape).getAttribute('x:href')).toBe(`#${path.getAttribute('id')}`);
+  });
+});
+
+describe('fix 6: a shape transform calling back with false drops the shape', () => {
+  const NAMES = ['drop.svg', 'keep.svg'];
+  const DROPPED_LOG = 'Skipping "drop.svg" (dropped by a transform)';
+
+  /**
+   * A transform dropping the shapes with the given names, recording what it saw
+   *
+   * @param {Array<string>} names     Names of the shapes to drop
+   * @param {Array<string>} seen      Receives the names of the shapes the transform ran for
+   * @param {boolean} defer           Call back asynchronously
+   * @returns {Function}              Shape transform
+   */
+  const dropper = (names, seen = [], defer = false) => (shape, _spriter, callback) => {
+    seen.push(shape.name);
+
+    const result = names.includes(shape.name) ? false : null;
+
+    if (defer) {
+      setTimeout(() => callback(result), 5);
+    } else {
+      callback(result);
+    }
+  };
+
+  /**
+   * Record, per shape, whether `shape.complement()` ran
+   *
+   * @param {SVGSpriter} spriter        Spriter
+   * @param {Array<string>} complemented  Receives the names of the complemented shapes
+   */
+  const recordComplements = (spriter, complemented) => {
+    const transformShape = spriter._transformShape.bind(spriter);
+
+    vi.spyOn(spriter, '_transformShape').mockImplementation((shape, callback) => {
+      const complement = shape.complement.bind(shape);
+
+      shape.complement = complementCallback => {
+        complemented.push(shape.name);
+        complement(complementCallback);
+      };
+
+      transformShape(shape, callback);
+    });
+  };
+
+  describe.each([
+    ['a function', transform => transform],
+    ['a { custom } object', transform => ({ custom: transform })]
+  ])('6a: one of two shapes dropped, transform given as %s', (form, wrap) => {
+    describe.each([
+      ['synchronously', false],
+      ['asynchronously', true]
+    ])('calling back %s', (when, defer) => {
+      it('resolves, leaves the dropped shape out everywhere and logs it at verbose level only', async() => {
+        expect.hasAssertions();
+
+        const logger = createCapturingLogger();
+        const laterSaw = [];
+        const complemented = [];
+        const spriter = new SVGSpriter({
+          log: logger,
+          shape: {
+            dest: 'shapes',
+            transform: [
+              wrap(dropper(['drop.svg'], [], defer)),
+              wrap((shape, _spriter, callback) => {
+                laterSaw.push(shape.name);
+                callback();
+              })
+            ]
+          },
+          mode: { symbol: true, css: true }
+        });
+
+        recordComplements(spriter, complemented);
+
+        for (const name of NAMES) {
+          spriter.add(`/base/${name}`, name, SRC);
+        }
+
+        const { result, data } = await withTimeout(spriter.compileAsync());
+        const sprite = text(result.symbol.sprite);
+
+        expect(sprite).toContain('id="keep"');
+        expect(sprite).not.toContain('id="drop"');
+        expect(data.symbol.shapes.map(shape => shape.name)).toStrictEqual(['keep']);
+        expect(data.css.shapes.map(shape => shape.name)).toStrictEqual(['keep']);
+        expect(result.shapes.map(file => path.basename(file.path))).toStrictEqual(['keep.svg']);
+
+        expect(logger.messages('verbose')).toContain(DROPPED_LOG);
+        expect(logger.messages('verbose').filter(message => message.startsWith('Skipping'))).toStrictEqual([DROPPED_LOG]);
+        expect(logger.messages('error')).toStrictEqual([]);
+
+        // A dropped shape is neither handed to the following transforms nor complemented
+        expect(laterSaw).toStrictEqual(['keep.svg']);
+        expect(complemented).toStrictEqual(['keep.svg']);
+      });
+    });
+  });
+
+  it('6a: the same holds for the callback form of compile()', async() => {
+    expect.hasAssertions();
+
+    const logger = createCapturingLogger();
+    const spriter = new SVGSpriter({
+      log: logger,
+      shape: { transform: [dropper(['drop.svg'])] },
+      mode: { symbol: true }
+    });
+
+    for (const name of NAMES) {
+      spriter.add(`/base/${name}`, name, SRC);
+    }
+
+    const { error, result } = await withTimeout(new Promise(resolve => {
+      spriter.compile((compileError, compileResult) => resolve({ error: compileError, result: compileResult }));
+    }));
+
+    expect(error).toBeNull();
+    expect(text(result.symbol.sprite)).toContain('id="keep"');
+    expect(text(result.symbol.sprite)).not.toContain('id="drop"');
+  });
+
+  it('6b: dropping every shape resolves with an empty sprite', async() => {
+    expect.hasAssertions();
+
+    const logger = createCapturingLogger();
+    const spriter = new SVGSpriter({
+      log: logger,
+      shape: { dest: 'shapes', transform: [dropper(NAMES)] },
+      mode: { symbol: true, css: true }
+    });
+
+    for (const name of NAMES) {
+      spriter.add(`/base/${name}`, name, SRC);
+    }
+
+    const { result, data } = await withTimeout(spriter.compileAsync());
+
+    expect(text(result.symbol.sprite)).not.toContain('<symbol');
+    expect(data.symbol.shapes).toStrictEqual([]);
+    expect(data.css.shapes).toStrictEqual([]);
+    expect(result.shapes).toStrictEqual([]);
+    expect(logger.messages('verbose')).toContain('Skipping "drop.svg" (dropped by a transform)');
+    expect(logger.messages('verbose')).toContain('Skipping "keep.svg" (dropped by a transform)');
+    expect(logger.messages('error')).toStrictEqual([]);
+  });
+
+  describe('6c: the built-in svgo transform in a list with a custom transform that drops shapes', () => {
+    const COMMENT_SRC = `<svg ${SVG_DECLARATION} width="10" height="10" viewBox="0 0 10 10"><!-- remove me --><path d="M0 0h10v10z"/></svg>`;
+
+    /**
+     * @param {Array} transform     shape.transform list
+     * @returns {SVGSpriter}        Spriter with the svgo transformer spied on
+     */
+    const create = transform => {
+      const spriter = new SVGSpriter({ log: createCapturingLogger(), shape: { transform }, mode: { symbol: true } });
+
+      vi.spyOn(spriter._shapeTransformers, 'svgo');
+
+      for (const name of NAMES) {
+        spriter.add(`/base/${name}`, name, COMMENT_SRC);
+      }
+
+      return spriter;
+    };
+
+    it('runs svgo for every shape when the dropping transform comes after it', async() => {
+      expect.hasAssertions();
+
+      const spriter = create(['svgo', dropper(['drop.svg'])]);
+      const { result } = await withTimeout(spriter.compileAsync());
+      const sprite = text(result.symbol.sprite);
+
+      expect(spriter._shapeTransformers.svgo).toHaveBeenCalledTimes(2);
+      expect(sprite).toContain('id="keep"');
+      expect(sprite).not.toContain('id="drop"');
+      // svgo really ran on the shape that stayed
+      expect(sprite).not.toContain('remove me');
+    });
+
+    it('runs svgo only for the shapes that were not dropped before it', async() => {
+      expect.hasAssertions();
+
+      const spriter = create([dropper(['drop.svg']), 'svgo']);
+      const { result } = await withTimeout(spriter.compileAsync());
+      const sprite = text(result.symbol.sprite);
+
+      expect(spriter._shapeTransformers.svgo).toHaveBeenCalledTimes(1);
+      expect(sprite).toContain('id="keep"');
+      expect(sprite).not.toContain('id="drop"');
+      expect(sprite).not.toContain('remove me');
+    });
+  });
+});
+
+describe('fix 7: a per-mode svg.transform takes a function or an array and replaces the global list', () => {
+  const mark = name => svg => `${svg}<!--${name}-->`;
+  const INVALID_MESSAGE = catchError(() => new SVGSpriter({ log: false, svg: { transform: 'x' } })).message;
+
+  /**
+   * @param {object} config     Spriter config
+   * @param {object} [modes]    Modes to pass to compile()
+   * @returns {Promise<{result: object, data: object}>}   Compiled spriter
+   */
+  const run = async(config, modes) => {
+    const spriter = createSpriter(config);
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    return modes ? spriter.compileAsync(modes) : spriter.compileAsync();
+  };
+
+  it('7: the message of the global option is the one the per-mode checks are compared with', () => {
+    expect.hasAssertions();
+
+    expect(INVALID_MESSAGE).toBe('Expected transform property to be a function or array');
+  });
+
+  describe.each([
+    ['the constructor config', false],
+    ['the modes given to compile()', true]
+  ])('7a/7b/7c: modes given in %s', (where, viaCompile) => {
+    /**
+     * @param {object} global     Global svg options
+     * @param {object} modes      Modes
+     * @returns {Promise<{result: object, data: object}>}   Compiled spriter
+     */
+    const compileModes = (global, modes) => viaCompile ?
+      run({ svg: global, mode: { symbol: true } }, modes) :
+      run({ svg: global, mode: modes });
+
+    it('7a: a function replaces the global transforms for that mode only', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compileModes({ transform: mark('global') }, {
+        symbol: { svg: { transform: mark('mode') } },
+        defs: true
+      });
+
+      expect(text(result.symbol.sprite)).toContain('<!--mode-->');
+      expect(text(result.symbol.sprite)).not.toContain('<!--global-->');
+      expect(text(result.defs.sprite)).toContain('<!--global-->');
+      expect(text(result.defs.sprite)).not.toContain('<!--mode-->');
+    });
+
+    it('7a: a function applies where there is no global transform at all', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compileModes({}, { symbol: { svg: { transform: mark('mode') } }, defs: true });
+
+      expect(text(result.symbol.sprite)).toContain('<!--mode-->');
+      expect(text(result.defs.sprite)).not.toContain('<!--');
+    });
+
+    it('7b: an array replaces the global array instead of merging by index', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compileModes({ transform: [mark('g1'), mark('g2')] }, {
+        symbol: { svg: { transform: [mark('m')] } },
+        defs: true
+      });
+      const symbol = text(result.symbol.sprite);
+
+      expect(symbol).toContain('<!--m-->');
+      expect(symbol).not.toContain('<!--g1-->');
+      expect(symbol).not.toContain('<!--g2-->');
+      expect(text(result.defs.sprite)).toContain('<!--g1--><!--g2-->');
+    });
+
+    it('7b: a longer array than the global one runs all of its entries in order', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compileModes({ transform: [mark('g1')] }, {
+        symbol: { svg: { transform: [mark('m1'), mark('m2'), mark('m3')] } }
+      });
+      const symbol = text(result.symbol.sprite);
+
+      expect(symbol).toContain('<!--m1--><!--m2--><!--m3-->');
+      expect(symbol).not.toContain('<!--g1-->');
+    });
+
+    it('7c: an empty array turns the transforms off for that mode', async() => {
+      expect.hasAssertions();
+
+      const { result } = await compileModes({ transform: [mark('g1'), mark('g2')] }, {
+        symbol: { svg: { transform: [] } },
+        defs: true
+      });
+
+      expect(text(result.symbol.sprite)).not.toContain('<!--');
+      expect(text(result.defs.sprite)).toContain('<!--g1--><!--g2-->');
+    });
+
+    it('7c: the sprite of a mode with an empty array equals the sprite of a run without any transform', async() => {
+      expect.hasAssertions();
+
+      const withEmptyOverride = await compileModes({ transform: mark('g1') }, { symbol: { svg: { transform: [] } } });
+      const withoutTransform = await compileModes({}, { symbol: true });
+
+      expect(text(withEmptyOverride.result.symbol.sprite)).toBe(text(withoutTransform.result.symbol.sprite));
+    });
+  });
+
+  describe.each([
+    ['a string', 'x'],
+    ['a number', 42],
+    ['a plain object', {}]
+  ])('7d: %s as per-mode svg.transform', (kind, value) => {
+    const modes = () => ({ symbol: { svg: { transform: value } } });
+
+    it('throws a TypeError from the constructor with the message of the global option', () => {
+      expect.hasAssertions();
+
+      const error = catchError(() => new SVGSpriter({ log: false, mode: modes() }));
+
+      expect(error).toBeInstanceOf(TypeError);
+      expect(error.message).toBe(INVALID_MESSAGE);
+    });
+
+    it('throws a TypeError synchronously from compile(modes, cb) without calling back or queuing a run', async() => {
+      expect.hasAssertions();
+
+      const spriter = createSpriter({ mode: { symbol: true } });
+      const callback = () => {
+        throw new Error('the callback must not be called');
+      };
+
+      spriter.add('/base/a.svg', 'a.svg', SRC);
+
+      const error = catchError(() => spriter.compile(modes(), callback));
+
+      expect(error).toBeInstanceOf(TypeError);
+      expect(error.message).toBe(INVALID_MESSAGE);
+
+      // The spriter stays usable
+      await expect(spriter.compileAsync()).resolves.toHaveProperty('result.symbol.sprite');
+    });
+
+    it('rejects compileAsync(modes) with a TypeError', async() => {
+      expect.hasAssertions();
+
+      const spriter = createSpriter({ mode: { symbol: true } });
+      spriter.add('/base/a.svg', 'a.svg', SRC);
+
+      const error = await withTimeout(spriter.compileAsync(modes())).catch(compileError => compileError);
+
+      expect(error).toBeInstanceOf(TypeError);
+      expect(error.message).toBe(INVALID_MESSAGE);
+    });
+  });
+
+  describe('7e: the svg object of the user is not mutated', () => {
+    it.each([
+      ['function', () => mark('mode')],
+      ['array', () => [mark('m1'), mark('m2')]]
+    ])('%s form, mode in the constructor config', async(form, createTransform) => {
+      expect.hasAssertions();
+
+      const transform = createTransform();
+      const entries = Array.isArray(transform) ? [...transform] : null;
+      const svg = { namespaceIDs: false, transform };
+      const before = { ...svg };
+
+      const { result } = await run({ mode: { symbol: { svg } } });
+
+      expect(text(result.symbol.sprite)).toContain(entries ? '<!--m1--><!--m2-->' : '<!--mode-->');
+      expect(svg).toStrictEqual(before);
+      expect(svg.transform).toBe(transform);
+
+      if (entries) {
+        expect(transform).toStrictEqual(entries);
+      }
+    });
+
+    it.each([
+      ['function', () => mark('mode')],
+      ['array', () => [mark('m1'), mark('m2')]]
+    ])('%s form, mode given to compile()', async(form, createTransform) => {
+      expect.hasAssertions();
+
+      const transform = createTransform();
+      const svg = { namespaceIDs: false, transform };
+      const before = { ...svg };
+
+      const { result } = await run({ mode: { symbol: true } }, { symbol: { svg } });
+
+      expect(text(result.symbol.sprite)).toContain(Array.isArray(transform) ? '<!--m1--><!--m2-->' : '<!--mode-->');
+      expect(svg).toStrictEqual(before);
+      expect(svg.transform).toBe(transform);
+    });
+
+    it('the global svg object is not mutated either', async() => {
+      expect.hasAssertions();
+
+      const transform = [mark('g1'), mark('g2')];
+      const svg = { transform };
+
+      await run({ svg, mode: { symbol: { svg: { transform: [mark('m')] } }, defs: true } });
+
+      expect(svg.transform).toBe(transform);
+      expect(transform).toHaveLength(2);
+    });
+  });
+
+  describe('7f: no per-mode override behaves as before', () => {
+    it.each([
+      ['no mode options', () => true],
+      ['an empty svg object', () => ({ svg: {} })],
+      ['other svg options without a transform', () => ({ svg: { rootAttributes: {} } })]
+    ])('output equals the one of the same run with only the global transform: %s', async(name, createModeConfig) => {
+      expect.hasAssertions();
+
+      const baseline = await run({ svg: { transform: [mark('g1'), mark('g2')] }, mode: { symbol: true, defs: true } });
+      const { result } = await run({ svg: { transform: [mark('g1'), mark('g2')] }, mode: { symbol: createModeConfig(), defs: createModeConfig() } });
+
+      expect(text(result.symbol.sprite)).toBe(text(baseline.result.symbol.sprite));
+      expect(text(result.defs.sprite)).toBe(text(baseline.result.defs.sprite));
+      expect(text(result.symbol.sprite)).toContain('<!--g1--><!--g2-->');
+    });
+
+    it('a per-mode svg option other than transform keeps the global transforms', async() => {
+      expect.hasAssertions();
+
+      const { result } = await run({
+        svg: { transform: mark('global') },
+        mode: { symbol: { svg: { xmlDeclaration: false } } }
+      });
+      const sprite = text(result.symbol.sprite);
+
+      expect(sprite).toContain('<!--global-->');
+      expect(sprite).not.toContain('<?xml');
+    });
+  });
+});
+
+describe('fix 8: defs, symbol and stack sprites know their mode key', () => {
+  const MODES = () => ({
+    symbol: true,
+    symbolInline: { mode: 'symbol', inline: true },
+    defs: true,
+    myStack: { mode: 'stack' }
+  });
+
+  it('8a: data and result carry all four keys with the right key, mode and inline flag', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({ mode: MODES() });
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const { result, data } = await spriter.compileAsync();
+
+    expect(Object.keys(data).sort()).toStrictEqual(['defs', 'myStack', 'symbol', 'symbolInline']);
+    expect(Object.keys(result).sort()).toStrictEqual(['defs', 'myStack', 'symbol', 'symbolInline']);
+
+    expect(data.symbolInline.key).toBe('symbolInline');
+    expect(data.symbolInline.mode).toBe('symbol');
+    expect(data.symbolInline.inline).toBe(true);
+    expect(data.symbol.key).toBe('symbol');
+    expect(data.symbol.mode).toBe('symbol');
+    expect(data.symbol.inline).toBe(false);
+    expect(data.defs.key).toBe('defs');
+    expect(data.defs.mode).toBe('defs');
+    expect(data.myStack.key).toBe('myStack');
+    expect(data.myStack.mode).toBe('stack');
+  });
+
+  it('8a: the four results hold distinct sprites', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({ mode: MODES() });
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const { result } = await spriter.compileAsync();
+    const sprites = ['symbol', 'symbolInline', 'defs', 'myStack'].map(key => result[key].sprite);
+
+    expect(new Set(sprites).size).toBe(4);
+    expect(new Set(sprites.map(text)).size).toBe(4);
+  });
+
+  it('8b: the example of a custom-keyed standalone mode defaults to sprite.<key>.html', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({
+      mode: {
+        symbolInline: { mode: 'symbol', inline: true, example: true },
+        myDefs: { mode: 'defs', example: true },
+        myStack: { mode: 'stack', example: true }
+      }
+    });
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const { result } = await spriter.compileAsync();
+
+    expect(path.basename(result.symbolInline.example.path)).toBe('sprite.symbolInline.html');
+    expect(path.basename(result.myDefs.example.path)).toBe('sprite.myDefs.html');
+    expect(path.basename(result.myStack.example.path)).toBe('sprite.myStack.html');
+  });
+
+  it('8b: a mode keyed by its own name keeps sprite.<mode>.html', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({ mode: { symbol: { example: true }, defs: { example: true }, stack: { example: true } } });
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const { result } = await spriter.compileAsync();
+
+    expect(path.basename(result.symbol.example.path)).toBe('sprite.symbol.html');
+    expect(path.basename(result.defs.example.path)).toBe('sprite.defs.html');
+    expect(path.basename(result.stack.example.path)).toBe('sprite.stack.html');
+  });
+
+  it('8b: an explicit example dest still wins over the key', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({ mode: { symbolInline: { mode: 'symbol', inline: true, example: { dest: 'own.html' } } } });
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const { result } = await spriter.compileAsync();
+
+    expect(path.basename(result.symbolInline.example.path)).toBe('own.html');
+  });
+
+  it('8c: css and view with custom keys keep their key, mode and example name', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({
+      mode: {
+        myCss: { mode: 'css', example: true },
+        myView: { mode: 'view', example: true }
+      }
+    });
+    spriter.add('/base/a.svg', 'a.svg', SRC);
+
+    const { result, data } = await spriter.compileAsync();
+
+    expect(data.myCss.key).toBe('myCss');
+    expect(data.myCss.mode).toBe('css');
+    expect(data.myView.key).toBe('myView');
+    expect(data.myView.mode).toBe('view');
+    expect(path.basename(result.myCss.example.path)).toBe('sprite.myCss.html');
+    expect(path.basename(result.myView.example.path)).toBe('sprite.myView.html');
   });
 });

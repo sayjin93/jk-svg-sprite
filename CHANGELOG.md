@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Fixed
+
+* A shape transform that calls `callback(false)` no longer hangs the spriter. The shape is
+  dropped without an error, a line is logged at `verbose` level, and compilation carries on.
+  `compile()` used to never finish in this case.
+* A mode's own `svg.transform` now accepts a function or a list of functions, like the global
+  option, and replaces the global list for that mode. A function used to fail with "not
+  iterable", and a list was merged into the global one position by position.
+* «defs», «symbol» and «stack» sprites under a custom key now keep that key. Two sprites of the
+  same mode used to overwrite each other's templating data in the compile result, and the HTML
+  example was named after the mode instead of the key.
+
 ## 1.2.1 — 2026-12-07
 
 ### Fixed
