@@ -511,7 +511,7 @@ describe('A7: states and displaced copies', () => {
 });
 
 describe('A8: the module type-checks with the local TypeScript', () => {
-  const tscArguments = ['--ignoreConfig', '--noEmit', '--strict', '--module', 'nodenext', '--moduleResolution', 'nodenext', '--target', 'es2022'];
+  const tscArguments = ['--ignoreConfig', '--pretty', 'false', '--noEmit', '--strict', '--module', 'nodenext', '--moduleResolution', 'nodenext', '--target', 'es2022'];
 
   /**
    * Write the module and a consumer to a directory of its own and run tsc on them
