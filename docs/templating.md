@@ -190,3 +190,15 @@ Finds all hash signs in a string and encodes each of them to `%23`.
   background: url('data:image/svg+xml;utf-8,{{#encodeHashSign}}{{{svg}}}{{/encodeHashSign}}') no-repeat;
 }
 ```
+
+#### jsString
+
+Returns a string as a double-quoted JavaScript (JSON) string literal, with quotes, backslashes and control characters escaped. Use the triple mustache inside it, as the plain `{{name}}` form HTML-escapes its value first. The bundled `ts` template uses it to list the shape IDs:
+
+```mustache
+export const ids = [
+{{#shapes}}
+  {{#jsString}}{{{name}}}{{/jsString}},
+{{/shapes}}
+];
+```

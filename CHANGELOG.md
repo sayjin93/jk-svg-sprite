@@ -2,6 +2,40 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+* `render: { ts: true }`, a new bundled output format for all five modes. It writes
+  `<mode dest>/sprite.ts`, a TypeScript module that exports the shape IDs of the sprite as a
+  `const` array (`spriteIds`) and a union type (`SpriteId`), so that icon names are checked by
+  the compiler. The templating variables `tsIdsName` and `tsTypeName` rename the two exports.
+  On the command line the option is `--<mode>-render-ts`.
+* `jsString`, a builtin templating function that returns a string as a double-quoted JavaScript
+  string literal.
+
+### Fixed
+
+* Namespacing no longer damages or rejects `<style>` content it used to mishandle. `@keyframes`
+  blocks and nested `@media` rules came out with duplicated fragments, and `@import` rules were
+  dropped. `@charset`, `@namespace`, `@page`, `@layer`, `@container`, nested style rules and
+  invalid CSS made the shape fail. All of these are now kept as written, with the selectors
+  inside them renamed.
+* ID and class selectors are now renamed token by token. A class `st1` no longer renames part
+  of `.st10`, text inside attribute selectors such as `[href="#a"]` is left alone, and selectors
+  written with escapes (`.a\:b`) are renamed too.
+
+### Changed
+
+* Whitespace and comments between the rules of a `<style>` element are now kept when a shape is
+  namespaced. They used to be removed, so the sprite of a run without SVGO can be a few bytes
+  larger.
+
+### Maintenance
+
+* Replaced the unmaintained `cssom` dependency and `css-selector-parser` with `css-tree`, which
+  SVGO already installs. The package now has one runtime dependency fewer.
+
 ## 1.4.0 — 2026-12-07
 
 ### Added

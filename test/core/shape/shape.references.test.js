@@ -2,17 +2,6 @@ import { Buffer } from 'node:buffer';
 import File from 'vinyl';
 import SVGShape from '../../../lib/core/shape.js';
 
-vi.mock('cssom', () => {
-  const parse = () => {
-    return {
-      cssRules: ''
-    };
-  };
-
-  // cssom is consumed via a default import, so the mock must provide one
-  return { default: { parse }, parse };
-});
-
 const TEST_SPRITER = {
   config: {
     shape: {
@@ -62,33 +51,49 @@ describe('testing _replaceIdAndClassnameReferences()', () => {
     vi.spyOn(shape, '_replaceIdAndClassnameReferencesInCssSelectors').mockReturnValueOnce(TEST_RESULT);
 
     expect(shape._replaceIdAndClassnameReferences(TEST_STR, TEST_SUBS_IDS, TEST_SUBST_CLASSNAMES, true)).toBe(TEST_RESULT);
-    expect(shape._replaceIdAndClassnameReferencesInCssSelectors).toHaveBeenCalledWith(TEST_STR, '', TEST_SUBS_IDS, TEST_SUBST_CLASSNAMES);
+    expect(shape._replaceIdAndClassnameReferencesInCssSelectors).toHaveBeenCalledWith(TEST_STR, TEST_SUBS_IDS, TEST_SUBST_CLASSNAMES);
+  });
+});
+
+
+describe('testing _replaceIdAndClassnameReferences() on real CSS', () => {
+  it('should replace url() references and selectors in one go if selectors passed', () => {
+    expect.hasAssertions();
+
+    const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
+    const TEST_CSS = '.c{fill:url(g1)}\n#g1.c{stroke:url("g2")}';
+
+    expect(shape._replaceIdAndClassnameReferences(TEST_CSS, { g1: 'ns_g1', g2: 'ns_g2', '#g1': 'ns_g1' }, { '.c': 'ns_c' }, true)).toBe(
+      '.ns_c{fill:url(#ns_g1)}\n#ns_g1.ns_c{stroke:url(#ns_g2)}'
+    );
+  });
+
+  it('should leave the selectors alone if selectors is false', () => {
+    expect.hasAssertions();
+
+    const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
+    const TEST_CSS = '.c{fill:url(g1)}';
+
+    expect(shape._replaceIdAndClassnameReferences(TEST_CSS, { g1: 'ns_g1' }, { '.c': 'ns_c' }, false)).toBe('.c{fill:url(#ns_g1)}');
   });
 });
 
 describe('testing _replaceIdAndClassnameReferencesInCssSelectors()', () => {
-  it('should follow keyText or cssRules if selectorText of passed rule is undefined', () => {
+  it('should follow at-rules and nested rules, keeping the keyframes and the font-face rule as they are', () => {
     expect.hasAssertions();
 
     const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
-    const TEST_RULES = [{
-      keyText: '2',
-      __starts: 0,
-      __ends: 2
-    }, {
-      cssRules: [{
-        __starts: 0,
-        __ends: 3
-      }, {
-        __starts: 4,
-        __ends: 7
-      }]
-    }];
-    const TEST_STRING = '0123456789';
+    const TEST_CSS = [
+      '@font-face{font-family:x;src:url(.c)}',
+      '@keyframes c{from{opacity:0}to{opacity:1}}',
+      '@media (min-width:1px){.c{opacity:0}}'
+    ].join('\n');
 
-    const expected = shape._replaceIdAndClassnameReferencesInCssSelectors(TEST_STRING, TEST_RULES, {}, {});
-
-    expect(expected).toBe('01789');
+    expect(shape._replaceIdAndClassnameReferencesInCssSelectors(TEST_CSS, {}, { '.c': 'NOCLS' })).toBe([
+      '@font-face{font-family:x;src:url(.c)}',
+      '@keyframes c{from{opacity:0}to{opacity:1}}',
+      '@media (min-width:1px){.NOCLS{opacity:0}}'
+    ].join('\n'));
   });
 
   it('should follow selectors', () => {
@@ -96,13 +101,7 @@ describe('testing _replaceIdAndClassnameReferencesInCssSelectors()', () => {
 
     const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
     const TEST_ID = 'test-id';
-    const TEST_RULES = [{
-      selectorText: `div.cls1:has(div),#${TEST_ID}`
-    }, {
-      selectorText: '.cls2,.x,.xx'
-    }, {
-      selectorText: 'a#a[href="test"]'
-    }];
+    const TEST_CSS = `div.cls1:has(div),#${TEST_ID}{a:b}\n.cls2,.x,.xx{a:b}\na#a[href="test"]{a:b}`;
     const TEST_SUBS_IDS = {
       [`#${TEST_ID}`]: 'NO',
       '#a': 'b'
@@ -112,9 +111,18 @@ describe('testing _replaceIdAndClassnameReferencesInCssSelectors()', () => {
       '.x': 'y',
       '.xx': 'yy'
     };
-    const TEST_STRING = 'str';
-    const expected = shape._replaceIdAndClassnameReferencesInCssSelectors(TEST_STRING, TEST_RULES, TEST_SUBS_IDS, TEST_CLASS_SUBS);
 
-    expect(expected).toBe(`div.cls1:has(div),#NO${TEST_STRING}.NOCLS,.y,.yy${TEST_STRING}a#b[href="test"]str`);
+    expect(shape._replaceIdAndClassnameReferencesInCssSelectors(TEST_CSS, TEST_SUBS_IDS, TEST_CLASS_SUBS)).toBe(
+      'div.cls1:has(div),#NO{a:b}\n.NOCLS,.y,.yy{a:b}\na#b[href="test"]{a:b}'
+    );
+  });
+
+  it('should return the very same text if there is nothing to substitute', () => {
+    expect.hasAssertions();
+
+    const shape = new SVGShape(TEST_FILE, TEST_SPRITER);
+    const TEST_CSS = '.a { b : c }\n\n/* d */';
+
+    expect(shape._replaceIdAndClassnameReferencesInCssSelectors(TEST_CSS, {}, {})).toBe(TEST_CSS);
   });
 });

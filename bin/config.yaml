@@ -243,6 +243,21 @@ css:
         default: sprite.styl
         map: mode.css.render.styl.dest
 
+    ts:
+      description: Whether to render a TypeScript module with the shape IDs
+      default: false
+      alias: cts
+
+      template:
+        description: TypeScript module Mustache template (relative to jk-svg-sprite basedir)
+        default: tmpl/css/sprite.ts
+        map: mode.css.render.ts.template
+
+      dest:
+        description: TypeScript module destination (relative to the --css-dest)
+        default: sprite.ts
+        map: mode.css.render.ts.dest
+
     "*":
       description: Custom output renderings
       template:
@@ -374,6 +389,21 @@ view:
         default: sprite.styl
         map: mode.view.render.styl.dest
 
+    ts:
+      description: Whether to render a TypeScript module with the shape IDs
+      default: false
+      alias: vts
+
+      template:
+        description: TypeScript module Mustache template (relative to jk-svg-sprite basedir)
+        default: tmpl/css/sprite.ts
+        map: mode.view.render.ts.template
+
+      dest:
+        description: TypeScript module destination (relative to the --view-dest)
+        default: sprite.ts
+        map: mode.view.render.ts.dest
+
     "*":
       description: Custom output renderings
       template:
@@ -488,6 +518,21 @@ defs:
         description: styl stylesheet destination (relative to the --defs-dest)
         default: sprite.styl
         map: mode.defs.render.styl.dest
+
+    ts:
+      description: Whether to render a TypeScript module with the shape IDs
+      default: false
+      alias: dts
+
+      template:
+        description: TypeScript module Mustache template (relative to jk-svg-sprite basedir)
+        default: tmpl/common/sprite.ts
+        map: mode.defs.render.ts.template
+
+      dest:
+        description: TypeScript module destination (relative to the --defs-dest)
+        default: sprite.ts
+        map: mode.defs.render.ts.dest
 
     "*":
       description: Custom output renderings
@@ -609,6 +654,21 @@ symbol:
         description: styl stylesheet destination (relative to the --symbol-dest)
         default: sprite.styl
         map: mode.symbol.render.styl.dest
+
+    ts:
+      description: Whether to render a TypeScript module with the shape IDs
+      default: false
+      alias: sts
+
+      template:
+        description: TypeScript module Mustache template (relative to jk-svg-sprite basedir)
+        default: tmpl/common/sprite.ts
+        map: mode.symbol.render.ts.template
+
+      dest:
+        description: TypeScript module destination (relative to the --symbol-dest)
+        default: sprite.ts
+        map: mode.symbol.render.ts.dest
 
     "*":
       description: Custom output renderings
@@ -735,6 +795,21 @@ stack:
         description: styl stylesheet destination (relative to the --stack-dest)
         default: sprite.styl
         map: mode.stack.render.styl.dest
+
+    ts:
+      description: Whether to render a TypeScript module with the shape IDs
+      default: false
+      alias: Sts
+
+      template:
+        description: TypeScript module Mustache template (relative to jk-svg-sprite basedir)
+        default: tmpl/common/sprite.ts
+        map: mode.stack.render.ts.template
+
+      dest:
+        description: TypeScript module destination (relative to the --stack-dest)
+        default: sprite.ts
+        map: mode.stack.render.ts.dest
 
     "*":
       description: Custom output renderings

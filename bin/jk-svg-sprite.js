@@ -240,7 +240,7 @@ if (typeof config.shape.transform === 'string') {
 
   // Remove excessive render types
   // TODO
-  ['css', 'scss', 'less', 'styl'].forEach(function(render) {
+  ['css', 'scss', 'less', 'styl', 'ts'].forEach(function(render) {
     const arg = `${mode}-render-${render}`;
     if (render in this && !argv[arg] && (!(mode in JSONConfig.mode) || !('render' in JSONConfig.mode[mode]) || !(render in JSONConfig.mode[mode].render))) {
       delete this[render];

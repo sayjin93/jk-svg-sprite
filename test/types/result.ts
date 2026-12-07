@@ -37,6 +37,8 @@ export type _Scss = Expect<Equal<typeof result.css.scss, File | undefined>>;
 export type _Css = Expect<Equal<typeof result.css.css, File | undefined>>;
 export type _Less = Expect<Equal<typeof result.css.less, File | undefined>>;
 export type _Styl = Expect<Equal<typeof result.css.styl, File | undefined>>;
+export type _Ts = Expect<Equal<typeof result.css.ts, File | undefined>>;
+export type _SymbolTs = Expect<Equal<typeof result.symbol.ts, File | undefined>>;
 // Arbitrary render extensions
 export type _Other = Expect<Equal<typeof result.css.sass, File | undefined>>;
 
@@ -54,6 +56,8 @@ if (result.css.example) {
 }
 
 // Using an optional file without a check is an error
+// @ts-expect-error `ts` may be undefined
+result.symbol.ts.path.toLowerCase();
 // @ts-expect-error `scss` may be undefined
 result.css.scss.path.toLowerCase();
 // @ts-expect-error `shapes` may be undefined
@@ -84,6 +88,10 @@ export type _SpriteWidth = Expect<Equal<typeof data.css.spriteWidth, number | un
 export type _ShapeWidthInner = Expect<Equal<typeof data.css.shapes[0]['width']['inner'], number>>;
 export type _ShapeMaster = Expect<Equal<typeof data.css.shapes[0]['master'], string | null>>;
 export type _ShapePosition = Expect<Equal<typeof data.css.shapes[0]['position'], { absolute: { x: number; y: number; xy: string }; relative: { x: number; y: number; xy: string } } | undefined>>;
+
+// Template lambdas
+export type _JsString = Expect<Equal<typeof data.css.jsString, typeof data.css.escape>>;
+export const jsStringLambda: (text: string, render: (text: string) => string) => string = data.css.jsString();
 
 // @ts-expect-error `name` is a string, not a number
 export const shapeNameAsNumber: number = data.css.shapes[0].name;

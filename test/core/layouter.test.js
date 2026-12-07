@@ -94,6 +94,7 @@ describe('testing layout()', () => {
         encodeHashSign: expect.any(Function),
         escape: expect.any(Function),
         invert: expect.any(Function),
+        jsString: expect.any(Function),
         shapes: []
       },
       expect.any(String)
@@ -297,6 +298,7 @@ describe('testing constructor', () => {
       encodeHashSign: expect.any(Function),
       escape: expect.any(Function),
       invert: expect.any(Function),
+      jsString: expect.any(Function),
       ...TEST_VARIABLES_CONFIG
     });
   });
@@ -746,6 +748,47 @@ describe('testing defaultVariables', () => {
         layouter._commonData.encodeHashSign()(TEST_STR, MOCK_RENDER_FN)
       ).toBe('%231%232%233%234');
       expect(MOCK_RENDER_FN).toHaveBeenCalledWith(TEST_STR);
+    });
+  });
+
+  describe('testing jsString', () => {
+    it('should be a function', () => {
+      expect.hasAssertions();
+      expect(layouter._commonData.jsString).toBeInstanceOf(Function);
+    });
+
+    it('should return a function', () => {
+      expect.hasAssertions();
+      expect(layouter._commonData.jsString()).toBeInstanceOf(Function);
+    });
+
+    it('should return the rendered text as a double-quoted JavaScript string literal as a mustache fn', () => {
+      expect.hasAssertions();
+
+      const TEST_STR = '{{name}}';
+      const MOCK_RENDER_FN = vi.fn().mockReturnValueOnce('weather-clear');
+
+      expect(
+        layouter._commonData.jsString()(TEST_STR, MOCK_RENDER_FN)
+      ).toBe('"weather-clear"');
+      expect(MOCK_RENDER_FN).toHaveBeenCalledWith(TEST_STR);
+    });
+
+    it.each([
+      ['it\'s', '"it\'s"'],
+      ['say "hi"', '"say \\"hi\\""'],
+      ['back\\slash', '"back\\\\slash"'],
+      ['dollar$sign${x}', '"dollar$sign${x}"'],
+      ['`tick`', '"`tick`"'],
+      ['line\nbreak', '"line\\nbreak"'],
+      ['', '""']
+    ])('should escape the rendered text %j to the literal %s', (rendered, literal) => {
+      expect.hasAssertions();
+
+      const MOCK_RENDER_FN = vi.fn().mockReturnValueOnce(rendered);
+
+      expect(layouter._commonData.jsString()('text', MOCK_RENDER_FN)).toBe(literal);
+      expect(JSON.parse(literal)).toBe(rendered);
     });
   });
 });

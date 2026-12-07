@@ -178,7 +178,8 @@ export const fullConfig: Config = {
         css: true,
         scss: { dest: '_sprite.scss', template: 'tmpl/scss.mustache' },
         less: false,
-        styl: {}
+        styl: {},
+        ts: { dest: 'types/icons' }
       },
       example: { template: 'tmpl/example.html', dest: 'demo.html' },
       variables: { size: 16 },
@@ -193,7 +194,7 @@ export const fullConfig: Config = {
       layout: 'diagonal',
       common: null,
       mixin: true,
-      render: { css: true },
+      render: { css: true, ts: true },
       example: true
     },
     defs: {
@@ -206,7 +207,7 @@ export const fullConfig: Config = {
     symbol: {
       dest: 'symbol',
       inline: false,
-      render: { css: { dest: 'symbol.css' } },
+      render: { css: { dest: 'symbol.css' }, ts: { template: 'tmpl/ids.ts', dest: 'ids.ts' } },
       example: true
     },
     stack: {
@@ -321,6 +322,8 @@ export const rejected = [
 export const rejectedMore: Config[] = [
   // @ts-expect-error mode.symbol must not take stack options
   { mode: { symbol: { rootviewbox: true } } },
+  // @ts-expect-error render.ts takes a boolean or a template config, not a string
+  { mode: { symbol: { render: { ts: 'types/icons.ts' } } } },
   // @ts-expect-error unknown top-level option
   { destination: 'out' },
   // @ts-expect-error padding must be numbers

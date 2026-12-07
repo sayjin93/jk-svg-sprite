@@ -297,7 +297,9 @@ export interface RenderConfig {
   less?: boolean | TemplateConfig;
   /** Stylus stylesheet. */
   styl?: boolean | TemplateConfig;
-  /** Any other extension; requires a custom `template`, as only the four above are bundled. */
+  /** TypeScript module exporting the shape IDs as a `const` array and a union type. */
+  ts?: boolean | TemplateConfig;
+  /** Any other extension; requires a custom `template`, as only the five above are bundled. */
   [extension: string]: boolean | TemplateConfig | undefined;
 }
 
@@ -666,6 +668,8 @@ export interface ModeResult {
   less?: File;
   /** Stylus stylesheet, if rendered. */
   styl?: File;
+  /** TypeScript module with the shape IDs, if rendered. */
+  ts?: File;
   /** Stylesheet for any other configured render extension. */
   [extension: string]: File | undefined;
 }
@@ -767,6 +771,8 @@ export interface TemplateData {
   escape: TemplateLambda<string>;
   /** Lambda encoding `#` as `%23`. */
   encodeHashSign: TemplateLambda<string>;
+  /** Lambda returning the text as a double-quoted JavaScript (JSON) string literal. */
+  jsString: TemplateLambda<string>;
   /** A `common` selector name is set («css» and «view» only). */
   hasCommon?: boolean;
   /** The `common` selector name («css» and «view» only). */

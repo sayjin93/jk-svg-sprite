@@ -171,7 +171,7 @@ describe('types conformance: results and templating data (13)', () => {
       expect(typeof css.padding[edge], `padding.${edge}`).toBe('number');
     }
 
-    for (const fn of ['invert', 'classname', 'escape', 'encodeHashSign']) {
+    for (const fn of ['invert', 'classname', 'escape', 'encodeHashSign', 'jsString']) {
       expect(typeof css[fn], fn).toBe('function');
       // Mustache lambda: a function returning a function
       expect(typeof css[fn](), `${fn}()`).toBe('function');

@@ -60,6 +60,9 @@ Options:
   --cstyl, --css-render-styl   Whether to render a Stylus stylesheet  [boolean] [default: false]
   --css-render-styl-template   Stylus stylesheet Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.styl"]
   --css-render-styl-dest     styl stylesheet destination (relative to the --css-dest)  [default: "sprite.styl"]
+  --cts, --css-render-ts   Whether to render a TypeScript module with the shape IDs  [boolean] [default: false]
+  --css-render-ts-template   TypeScript module Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.ts"]
+  --css-render-ts-dest     TypeScript module destination (relative to the --css-dest)  [default: "sprite.ts"]
   --css-render-*         Custom output renderings
   --css-render-*-template    Custom output Mustache template (relative to jk-svg-sprite basedir)
   --css-render-*-dest      Custom output destination (relative to the --css-dest)
@@ -88,6 +91,9 @@ Options:
   --vstyl, --view-render-styl  Whether to render a Stylus stylesheet  [boolean] [default: false]
   --view-render-styl-template  Stylus stylesheet Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.styl"]
   --view-render-styl-dest    styl stylesheet destination (relative to the --view-dest)  [default: "sprite.styl"]
+  --vts, --view-render-ts   Whether to render a TypeScript module with the shape IDs  [boolean] [default: false]
+  --view-render-ts-template   TypeScript module Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.ts"]
+  --view-render-ts-dest     TypeScript module destination (relative to the --view-dest)  [default: "sprite.ts"]
   --view-render-*        Custom output renderings
   --view-render-*-template     Custom output Mustache template (relative to jk-svg-sprite basedir)
   --view-render-*-dest       Custom output destination (relative to the --view-dest)
@@ -113,6 +119,9 @@ Options:
   --dstyl, --defs-render-styl  Whether to render a Stylus stylesheet  [boolean] [default: false]
   --defs-render-styl-template  Stylus stylesheet Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.styl"]
   --defs-render-styl-dest    styl stylesheet destination (relative to the --defs-dest)  [default: "sprite.styl"]
+  --dts, --defs-render-ts   Whether to render a TypeScript module with the shape IDs  [boolean] [default: false]
+  --defs-render-ts-template   TypeScript module Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/common/sprite.ts"]
+  --defs-render-ts-dest     TypeScript module destination (relative to the --defs-dest)  [default: "sprite.ts"]
   --defs-render-*        Custom output renderings
   --defs-render-*-template     Custom output Mustache template (relative to jk-svg-sprite basedir)
   --defs-render-*-dest       Custom output destination (relative to the --defs-dest)
@@ -139,6 +148,9 @@ Options:
   --sstyl, --symbol-render-styl  Whether to render a Stylus stylesheet  [boolean] [default: false]
   --symbol-render-styl-template  Stylus stylesheet Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.styl"]
   --symbol-render-styl-dest    styl stylesheet destination (relative to the --symbol-dest)  [default: "sprite.styl"]
+  --sts, --symbol-render-ts   Whether to render a TypeScript module with the shape IDs  [boolean] [default: false]
+  --symbol-render-ts-template   TypeScript module Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/common/sprite.ts"]
+  --symbol-render-ts-dest     TypeScript module destination (relative to the --symbol-dest)  [default: "sprite.ts"]
   --symbol-render-*        Custom output renderings
   --symbol-render-*-template   Custom output Mustache template (relative to jk-svg-sprite basedir)
   --symbol-render-*-dest     Custom output destination (relative to the --symbol-dest)
@@ -165,6 +177,9 @@ Options:
   --Sstyl, --stack-render-styl   Whether to render a Stylus stylesheet  [boolean] [default: false]
   --stack-render-styl-template   Stylus stylesheet Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/css/sprite.styl"]
   --stack-render-styl-dest     styl stylesheet destination (relative to the --stack-dest)  [default: "sprite.styl"]
+  --Sts, --stack-render-ts   Whether to render a TypeScript module with the shape IDs  [boolean] [default: false]
+  --stack-render-ts-template   TypeScript module Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/common/sprite.ts"]
+  --stack-render-ts-dest     TypeScript module destination (relative to the --stack-dest)  [default: "sprite.ts"]
   --stack-render-*         Custom output renderings
   --stack-render-*-template    Custom output Mustache template (relative to jk-svg-sprite basedir)
   --stack-render-*-dest      Custom output destination (relative to the --stack-dest)
