@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import { format } from 'node:util';
 import File from 'vinyl';
 // js-yaml 5 is ESM and exposes no default export
 import { load as loadYaml } from 'js-yaml';
@@ -286,13 +287,33 @@ function createConfig(argv) {
 /**
  * Create a spriter with a fresh configuration and add all files matching the input patterns
  *
- * @param {object} argv           Parsed command line arguments
- * @param {Function} [onNoMatch]  Called with every pattern that matches no file
- * @returns {SVGSpriter}          Spriter
- * @throws {Error}                In case an input file cannot be read
+ * @param {object} argv                Parsed command line arguments
+ * @param {Function} [onNoMatch]       Called with every pattern that matches no file
+ * @param {object} [logging]           Logging options
+ * @param {object} [logging.log]       Logger to use instead of the silent one (i.e. unless logging is configured)
+ * @param {Function} [logging.onLog]   Called with the arguments of every message passed to the logger, before it is printed
+ * @returns {SVGSpriter}               Spriter
+ * @throws {Error}                     In case an input file cannot be read
  */
-function createSpriter(argv, onNoMatch) {
-  const spriter = new SVGSpriter(createConfig(argv));
+function createSpriter(argv, onNoMatch, { log, onLog } = {}) {
+  const config = createConfig(argv);
+  if (log && !config.log) {
+    config.log = log;
+  }
+
+  const spriter = new SVGSpriter(config);
+
+  // Observe the messages without changing what the logger prints. Adding a file may already
+  // log (e.g. an invalid SVG), so this has to happen before.
+  if (onLog) {
+    const logger = spriter.config.log;
+    const logMessage = logger.log;
+    logger.log = (...args) => {
+      onLog(...args);
+      return logMessage.apply(logger, args);
+    };
+  }
+
   const files = argv._.reduce((f, g) => {
     const matches = fs.globSync(String(g));
     if (!matches.length && onNoMatch) {
@@ -322,18 +343,54 @@ function createSpriter(argv, onNoMatch) {
 }
 
 /**
+ * Create a logger for watch mode that prints error messages only
+ *
+ * Used when no logging is configured, so that the reasons for skipped shapes are not lost.
+ * Satisfies the library's duck-typed logger check (`level`, `transports` and `log()`).
+ *
+ * @returns {object} Logger
+ */
+function createWatchLogger() {
+  const logger = {
+    level: 'error',
+    transports: [{ level: 'error', silent: false }],
+    log(level, message, ...args) {
+      if (level === 'error') {
+        console.error('[%s] [ERROR] %s', timestamp(), format(message, ...args));
+      }
+
+      return logger;
+    }
+  };
+
+  for (const level of ['error', 'warn', 'info', 'verbose', 'debug']) {
+    logger[level] = (...args) => logger.log(level, ...args);
+  }
+
+  return logger;
+}
+
+/**
  * Build the sprites: glob the input files, compile them with a new spriter and write the results
  *
  * Unlike the one-off run, every failure (unreadable input, compile or write error) rejects.
  *
  * @param {object} argv              Parsed command line arguments
  * @param {Array<string>} [written]  Collects the absolute paths of the written files
+ * @param {Set<string>} [skipped]    Collects the names of the skipped shapes
  * @returns {Promise<number>}        Number of written files
  */
-function build(argv, written) {
+function build(argv, written, skipped) {
   return new Promise((resolve, reject) => {
     const spriter = createSpriter(argv, pattern => {
       console.error('[%s] [WARNING] No files match "%s"', timestamp(), pattern);
+    }, {
+      log: createWatchLogger(),
+      onLog: (level, message, name) => {
+        if (level === 'error' && typeof message === 'string' && message.startsWith('Skipping "')) {
+          skipped?.add(String(name));
+        }
+      }
     });
 
     spriter.compile((error, result) => {
@@ -473,11 +530,16 @@ function watch(argv) {
    */
   const runBuild = () => {
     const written = [];
+    const skipped = new Set();
     building = true;
 
-    return build(argv, written)
+    return build(argv, written, skipped)
       .then(count => {
-        console.log('[%s] Built %d file(s)', timestamp(), count);
+        if (skipped.size) {
+          console.log('[%s] Built %d file(s), skipped %d shape(s)', timestamp(), count, skipped.size);
+        } else {
+          console.log('[%s] Built %d file(s)', timestamp(), count);
+        }
       }, error => {
         console.error('[%s] [ERROR] Build failed ("%s")', timestamp(), String(error?.message ?? error).trim());
       })

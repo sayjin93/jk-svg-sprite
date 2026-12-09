@@ -44,5 +44,5 @@ Option    | Type                      | Description |
 
 * During `vite build` an error, such as a pattern that matches no file, fails the build. In the dev server it is logged and the server keeps running.
 * Files the plugin wrote are never treated as input, also when the sprite is written into a directory the patterns match.
-* The plugin does not delete files left over from an earlier configuration.
+* A file the plugin wrote earlier and no longer produces is deleted after the next successful build, together with directories that become empty. This covers a renamed sprite and the old file of a cache-busted sprite. To recognise its own files across restarts, the plugin keeps a list in Vite's cache directory (`node_modules/.vite/jk-svg-sprite`). Only files on that list are ever deleted, never an input file and never anything outside the Vite `root`. Without the list, for example after the cache directory was cleared, older files stay.
 * `vite` is an optional peer dependency (version 5 or later). The plugin itself imports nothing from it.

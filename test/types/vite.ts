@@ -33,6 +33,10 @@ export const pluginName: string = stringInput.name;
 // The hooks Vite calls
 stringInput.configResolved({ root: '/project', command: 'serve', logger: { error: () => {} } });
 stringInput.configResolved({ root: '/project' });
+stringInput.configResolved({ root: '/project', cacheDir: 'node_modules/.vite' });
+
+// @ts-expect-error `cacheDir` must be a string
+stringInput.configResolved({ root: '/project', cacheDir: 1 });
 export const started: Promise<void> = stringInput.buildStart.call({});
 
 declare const devServer: SvgSpriteDevServer;
@@ -64,7 +68,14 @@ svgSprite({ input: 'icons/*.svg', config: {}, baseDir: 1 });
 export const built = buildSprite({ root: '/project', input: 'icons/*.svg', config: { dest: 'out' } });
 
 export type _Built = Expect<Equal<typeof built, Promise<BuildSpriteResult>>>;
-export type _BuiltResult = Expect<Equal<BuildSpriteResult, { written: string[]; skipped: string[]; files: string[] }>>;
+export type _BuiltResult = Expect<Equal<BuildSpriteResult, { written: string[]; skipped: string[]; files: string[]; removed: string[] }>>;
+
+export const builtWithPrevious = buildSprite({ root: '/project', input: 'icons/*.svg', config: { dest: 'out' }, previous: ['out/old.svg', '/project/out/older.svg'] });
+
+export type _BuiltWithPrevious = Expect<Equal<typeof builtWithPrevious, Promise<BuildSpriteResult>>>;
+
+// @ts-expect-error `previous` must be an array of strings
+buildSprite({ root: '/project', input: 'icons/*.svg', config: {}, previous: 'x' });
 
 // @ts-expect-error `root` is required
 buildSprite({ input: 'icons/*.svg', config: {} });

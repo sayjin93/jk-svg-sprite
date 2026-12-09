@@ -51,6 +51,13 @@ export interface SvgSpriteResolvedConfig {
   command?: string;
   /** Logger for errors in the dev server. */
   logger?: SvgSpritePluginLogger;
+  /**
+   * Vite's cache directory (absolute or relative to `root`). The plugin records the files it wrote in
+   * `<cacheDir>/jk-svg-sprite/<key>.json`, so that files an earlier build wrote and the current build no
+   * longer produces are deleted even after a restart. Without it, only the outputs of the same plugin
+   * instance are tracked.
+   */
+  cacheDir?: string;
 }
 
 /**
@@ -83,9 +90,12 @@ export interface SvgSpriteDevServer {
 export interface SvgSpritePlugin {
   /** Plugin name: `'jk-svg-sprite'`. */
   name: string;
-  /** Stores the root, the command and the logger. */
+  /** Stores the root, the command, the logger and the cache directory. */
   configResolved(config: SvgSpriteResolvedConfig): void;
-  /** Runs one build. Rejects on failure, except in the dev server (`command: 'serve'`), where the error is logged. */
+  /**
+   * Runs one build. Rejects on failure, except in the dev server (`command: 'serve'`), where the error is logged.
+   * After a successful build, files an earlier build wrote that are no longer produced are deleted.
+   */
   buildStart(this: unknown): Promise<void>;
   /** Watches the input directories and rebuilds (debounced) on changes, followed by a full reload. */
   configureServer(server: SvgSpriteDevServer): void;
@@ -101,15 +111,25 @@ export interface BuildSpriteResult {
   skipped: string[];
   /** All output files. */
   files: string[];
+  /** Files of an earlier build (see `previous`) that were deleted because the build no longer produces them. */
+  removed: string[];
 }
 
 /**
  * Run one build: find the inputs, compile them with a fresh spriter and write the changed output files.
  * Used by the plugin; exported for tests and not part of the stable API.
  *
+ * With `previous` (files written by an earlier build, absolute or relative to `root`), the files among them
+ * that the build no longer produces are deleted after the new files were written, together with directories
+ * that become empty (never `root`). Only regular files inside `root` that are not current input files are
+ * deleted; files that cannot be deleted are left alone. Nothing is deleted when the build fails.
+ * Without `previous`, the result's `removed` is empty.
+ *
  * @throws Error (as a rejection) if no SVG file matches the patterns or the compilation fails.
  */
-export function buildSprite(options: SvgSpriteOptions & { root: string }): Promise<BuildSpriteResult>;
+export function buildSprite(
+  options: SvgSpriteOptions & { root: string; previous?: readonly string[] }
+): Promise<BuildSpriteResult>;
 
 /**
  * Create the Vite plugin that compiles SVG files into sprites and writes them to disk.

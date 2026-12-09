@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+* The Vite plugin deletes files it wrote earlier and no longer produces, such as a sprite under
+  its old name after a rename, or the previous file of a cache-busted sprite. Directories that
+  become empty are removed too. Only files the plugin recorded itself are deleted, never an
+  input file and never anything outside the Vite `root`.
+* `--watch` reports skipped shapes without `--log`: the reason goes to the error output and the
+  build line reads `Built 1 file(s), skipped 1 shape(s)`. An invalid SVG used to be left out of
+  the sprite without any message.
+
 ## 1.6.0 — 2026-12-09
 
 ### Added

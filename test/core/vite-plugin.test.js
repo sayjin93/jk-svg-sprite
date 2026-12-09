@@ -12,6 +12,8 @@
  * C16. invalid options throw a TypeError
  * C17. `baseDir`
  * C18. `jk-svg-sprite/vite` resolves through the exports map of the package
+ * C19. files an earlier build wrote and the current build no longer produces are deleted (manifest in `cacheDir`,
+ *      or the outputs of the same instance), together with directories that became empty, and nothing else
  */
 
 import { spawnSync } from 'node:child_process';
@@ -94,12 +96,13 @@ const createLogger = () => {
  * @param {object} options              Plugin options
  * @param {string} root                 Root
  * @param {string} [command]            Vite command
+ * @param {string} [cacheDir]           Vite's cache directory (left out of the resolved configuration if undefined)
  * @returns {{plugin: object, logger: object, build: () => Promise<void>}} Plugin, logger, and a function that calls buildStart
  */
-const createPlugin = (options, root, command) => {
+const createPlugin = (options, root, command, cacheDir) => {
   const plugin = svgSprite(options);
   const logger = createLogger();
-  plugin.configResolved({ root, command, logger });
+  plugin.configResolved({ root, command, logger, ...cacheDir === undefined ? {} : { cacheDir } });
 
   return {
     plugin,
@@ -625,6 +628,377 @@ describe('vite plugin', () => {
 
       await expect(build()).rejects.toThrow(path.join(root, 'icons', 'weather-clear.svg'));
     }, TEST_TIMEOUT);
+  });
+
+  describe('stale output files (C19)', () => {
+    const iconsConfig = { dest: 'public', mode: { symbol: { dest: '.', sprite: 'icons.svg' } } };
+    const spriteConfig = { dest: 'public', mode: { symbol: { dest: '.', sprite: 'sprite.svg' } } };
+    const options = config => ({ input: 'icons/*.svg', config });
+
+    /**
+     * @returns {string} A new temporary directory that is removed after the test
+     */
+    const createTemporaryDirectory = () => {
+      const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jk-svg-sprite-vite-other-')));
+      directories.push(dir);
+      return dir;
+    };
+
+    /**
+     * @param {string} cacheDir   Cache directory
+     * @returns {string}          The only manifest below it
+     */
+    const findManifest = cacheDir => {
+      const dir = path.join(cacheDir, 'jk-svg-sprite');
+      const found = fs.readdirSync(dir);
+
+      expect(found).toHaveLength(1);
+      expect(found[0]).toMatch(/^[0-9a-f]{16}\.json$/u);
+
+      return path.join(dir, found[0]);
+    };
+
+    const readManifest = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+    /**
+     * Build once so that the manifest of these plugin options exists
+     *
+     * @param {string} root         Root
+     * @param {string} cacheDir     Cache directory
+     * @returns {Promise<string>}   Path of the manifest
+     */
+    const createManifest = async(root, cacheDir) => {
+      const { build } = createPlugin(options(iconsConfig), root, 'build', cacheDir);
+      await build();
+
+      return findManifest(cacheDir);
+    };
+
+    it('deletes the output of an earlier instance that is no longer produced, and records the new one (C19.5)', async() => {
+      expect.hasAssertions();
+
+      const root = createRoot();
+      const cacheDir = createTemporaryDirectory();
+      const first = createPlugin(options(iconsConfig), root, 'build', cacheDir);
+      await first.build();
+      const manifestFile = findManifest(cacheDir);
+
+      expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(true);
+      expect(readManifest(manifestFile)).toStrictEqual({ version: 1, files: ['public/icons.svg'] });
+
+      // A new instance, as after a restart of the dev server
+      const second = createPlugin(options(spriteConfig), root, 'build', cacheDir);
+      await second.build();
+
+      expect(fs.existsSync(path.join(root, 'public/sprite.svg'))).toBe(true);
+      expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(false);
+      expect(findManifest(cacheDir)).toBe(manifestFile);
+      expect(readManifest(manifestFile)).toStrictEqual({ version: 1, files: ['public/sprite.svg'] });
+      expect(second.logger.errors).toStrictEqual([]);
+    }, TEST_TIMEOUT);
+
+    it('resolves a relative cacheDir against the root (C19)', async() => {
+      expect.hasAssertions();
+
+      const root = createRoot();
+      const { build } = createPlugin(options(iconsConfig), root, 'build', 'node_modules/.vite');
+      await build();
+
+      expect(readManifest(findManifest(path.join(root, 'node_modules/.vite')))).toStrictEqual({ version: 1, files: ['public/icons.svg'] });
+    }, TEST_TIMEOUT);
+
+    it('removes the directories that became empty, but never the root (C19.6)', async() => {
+      expect.hasAssertions();
+
+      const root = createRoot();
+      const cacheDir = createTemporaryDirectory();
+      const first = createPlugin(options({ dest: 'out', mode: { symbol: true } }), root, 'build', cacheDir);
+      await first.build();
+
+      expect(fs.existsSync(path.join(root, 'out/symbol/svg/sprite.symbol.svg'))).toBe(true);
+
+      const second = createPlugin(options(iconsConfig), root, 'build', cacheDir);
+      await second.build();
+
+      expect(fs.existsSync(path.join(root, 'out/symbol/svg/sprite.symbol.svg'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'out/symbol/svg'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'out/symbol'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'out'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(true);
+      expect(fs.statSync(root).isDirectory()).toBe(true);
+    }, TEST_TIMEOUT);
+
+    it('keeps a directory that still has an unrelated file, and removes the emptied sub directories (C19.6)', async() => {
+      expect.hasAssertions();
+
+      const root = createRoot();
+      const cacheDir = createTemporaryDirectory();
+      const first = createPlugin(options({ dest: 'out', mode: { symbol: true } }), root, 'build', cacheDir);
+      await first.build();
+      fs.writeFileSync(path.join(root, 'out/keep.txt'), 'keep');
+
+      const second = createPlugin(options(iconsConfig), root, 'build', cacheDir);
+      await second.build();
+
+      expect(fs.existsSync(path.join(root, 'out/symbol/svg/sprite.symbol.svg'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'out/symbol/svg'))).toBe(false);
+      expect(fs.existsSync(path.join(root, 'out/symbol'))).toBe(false);
+      expect(fs.readFileSync(path.join(root, 'out/keep.txt'), 'utf8')).toBe('keep');
+    }, TEST_TIMEOUT);
+
+    it('leaves exactly one cache-busted sprite file after the input changed in the dev server (C19.7)', async() => {
+      expect.hasAssertions();
+
+      const root = createRoot();
+      const spriteDir = path.join(root, 'out/css/svg');
+      const { watcher, sent, logger } = await startDevServer(root, {
+        input: 'icons/*.svg',
+        config: { dest: 'out', mode: { css: { bust: true, render: { css: true } } } }
+      });
+      const before = fs.readdirSync(spriteDir);
+
+      expect(before).toHaveLength(1);
+
+      overwrite(path.join(root, 'icons/weather-snow.svg'), 'weather-severe-alert');
+      watcher.emit('change', path.join(root, 'icons/weather-snow.svg'));
+
+      await waitFor(() => sent.length > 0, 'a reload');
+      await quiet(QUIET_PERIOD);
+
+      const after = fs.readdirSync(spriteDir);
+
+      expect(after).toHaveLength(1);
+      expect(after[0]).not.toBe(before[0]);
+      expect(sent).toStrictEqual([{ type: 'full-reload' }]);
+      expect(logger.errors).toStrictEqual([]);
+    }, TEST_TIMEOUT);
+
+    it('sends a reload when a rebuild only removed a file (C19)', async() => {
+      expect.hasAssertions();
+
+      const root = createRoot();
+      // The first build also writes the ts file, the next ones do not: the sprite itself stays as it is
+      const configs = [tsConfig];
+      const { watcher, sent, logger } = await startDevServer(root, {
+        input: 'icons/*.svg',
+        config: () => configs.shift() ?? { dest: 'out', mode: { symbol: true } }
+      });
+      const ts = path.join(root, 'out/symbol/sprite.ts');
+      const sprite = path.join(root, 'out/symbol/svg/sprite.symbol.svg');
+      const spriteBefore = fs.readFileSync(sprite, 'utf8');
+
+      expect(fs.existsSync(ts)).toBe(true);
+
+      watcher.emit('change', path.join(root, 'icons/weather-snow.svg'));
+      await waitFor(() => sent.length > 0, 'a reload');
+      await quiet(QUIET_PERIOD);
+
+      expect(fs.existsSync(ts)).toBe(false);
+      expect(fs.readFileSync(sprite, 'utf8')).toBe(spriteBefore);
+      expect(sent).toStrictEqual([{ type: 'full-reload' }]);
+      expect(logger.errors).toStrictEqual([]);
+    }, TEST_TIMEOUT);
+
+    describe('safety', () => {
+      it('deletes neither files outside the root, nor input files, directories or missing paths (C19.8)', async() => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const cacheDir = createTemporaryDirectory();
+        const manifestFile = await createManifest(root, cacheDir);
+
+        const outside = path.join(path.dirname(root), `${path.basename(root)}-outside.txt`);
+        fs.writeFileSync(outside, 'outside');
+        directories.push(outside);
+
+        const otherDirectory = createTemporaryDirectory();
+        const other = path.join(otherDirectory, 'other.txt');
+        fs.writeFileSync(other, 'other');
+
+        fs.mkdirSync(path.join(root, 'emptydir'));
+
+        fs.writeFileSync(manifestFile, JSON.stringify({
+          version: 1,
+          files: [
+            `../${path.basename(outside)}`,
+            other,
+            'icons/weather-snow.svg',
+            'emptydir',
+            'missing.txt'
+          ]
+        }));
+
+        const { build, logger } = createPlugin(options(iconsConfig), root, 'serve', cacheDir);
+        await build();
+
+        expect(fs.readFileSync(outside, 'utf8')).toBe('outside');
+        expect(fs.readFileSync(other, 'utf8')).toBe('other');
+        expect(fs.existsSync(path.join(root, 'icons/weather-snow.svg'))).toBe(true);
+        expect(fs.statSync(path.join(root, 'emptydir')).isDirectory()).toBe(true);
+        expect(fs.existsSync(path.join(root, 'missing.txt'))).toBe(false);
+        expect(logger.errors).toStrictEqual([]);
+        expect(readManifest(manifestFile)).toStrictEqual({ version: 1, files: ['public/icons.svg'] });
+      }, TEST_TIMEOUT);
+
+      it.skipIf(process.platform === 'win32')('does not delete a file reached through a symbolic link that points outside the root (C19.14)', async() => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const cacheDir = createTemporaryDirectory();
+        const manifestFile = await createManifest(root, cacheDir);
+
+        const target = createTemporaryDirectory();
+        fs.writeFileSync(path.join(target, 'victim.txt'), 'victim');
+        fs.symlinkSync(target, path.join(root, 'link'), 'dir');
+
+        fs.writeFileSync(manifestFile, JSON.stringify({ version: 1, files: ['link/victim.txt'] }));
+
+        const { build, logger } = createPlugin(options(iconsConfig), root, 'serve', cacheDir);
+        await build();
+
+        expect(fs.readFileSync(path.join(target, 'victim.txt'), 'utf8')).toBe('victim');
+        expect(logger.errors).toStrictEqual([]);
+      }, TEST_TIMEOUT);
+    });
+
+    describe('unusable manifests (C19.9)', () => {
+      it.each([
+        ['invalid JSON', '{ this is not json'],
+        ['version 2', JSON.stringify({ version: 2, files: ['public/icons.svg'] })],
+        ['files that are not an array', JSON.stringify({ version: 1, files: 'public/icons.svg' })]
+      ])('treats %s as empty and replaces it (C19.9)', async(_description, content) => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const cacheDir = createTemporaryDirectory();
+        const manifestFile = await createManifest(root, cacheDir);
+        fs.writeFileSync(manifestFile, content);
+
+        const { build, logger } = createPlugin(options(spriteConfig), root, 'build', cacheDir);
+        await build();
+
+        // Nothing was known about icons.svg, so it stays
+        expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(true);
+        expect(fs.existsSync(path.join(root, 'public/sprite.svg'))).toBe(true);
+        expect(logger.errors).toStrictEqual([]);
+        expect(readManifest(manifestFile)).toStrictEqual({ version: 1, files: ['public/sprite.svg'] });
+      }, TEST_TIMEOUT);
+    });
+
+    describe('failing builds (C19.10)', () => {
+      it.each([
+        ['build', 'rejects'],
+        ['serve', 'logs']
+      ])('keeps the previous output and the manifest in command "%s", which %s', async(command, _behaviour) => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const cacheDir = createTemporaryDirectory();
+        const { build, logger } = createPlugin(options(iconsConfig), root, command, cacheDir);
+        await build();
+
+        const manifestFile = findManifest(cacheDir);
+        const manifestBefore = fs.readFileSync(manifestFile, 'utf8');
+
+        fs.renameSync(path.join(root, 'icons'), path.join(root, 'icons-moved'));
+
+        if (command === 'build') {
+          await expect(build()).rejects.toThrow('icons/*.svg');
+        } else {
+          await expect(build()).resolves.toBeUndefined();
+
+          expect(logger.errors).toHaveLength(1);
+          expect(logger.errors[0]).toContain('icons/*.svg');
+        }
+
+        expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(true);
+        expect(fs.readFileSync(manifestFile, 'utf8')).toBe(manifestBefore);
+      }, TEST_TIMEOUT);
+    });
+
+    describe('without a cacheDir (C19.11)', () => {
+      it('tracks the outputs of the instance in memory only, and writes no manifest', async() => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        let calls = 0;
+        const config = () => {
+          calls += 1;
+          return { dest: 'public', mode: { symbol: { dest: '.', sprite: calls === 1 ? 'first.svg' : 'second.svg' } } };
+        };
+        const { build, logger } = createPlugin({ input: 'icons/*.svg', config }, root, 'build');
+
+        await build();
+
+        expect(fs.existsSync(path.join(root, 'public/first.svg'))).toBe(true);
+
+        await build();
+
+        expect(fs.readdirSync(path.join(root, 'public'))).toStrictEqual(['second.svg']);
+        expect(logger.errors).toStrictEqual([]);
+        expect(fs.readdirSync(root, { recursive: true }).filter(entry => entry.split(path.sep).includes('jk-svg-sprite'))).toStrictEqual([]);
+      }, TEST_TIMEOUT);
+    });
+
+    describe('buildSprite with previous (C19.12)', () => {
+      const build = (root, config, previous) => buildSprite({ root, input: 'icons/*.svg', config, previous });
+
+      it('resolves an empty removed without previous', async() => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const result = await build(root, iconsConfig);
+
+        expect(result.removed).toStrictEqual([]);
+      }, TEST_TIMEOUT);
+
+      it.each([
+        ['an absolute', root => path.join(root, 'public/icons.svg')],
+        ['a root-relative', () => 'public/icons.svg']
+      ])('removes the file %s previous entry that is no longer produced', async(_description, getEntry) => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        await build(root, iconsConfig);
+        const result = await build(root, spriteConfig, [getEntry(root)]);
+
+        expect(result.removed).toStrictEqual([path.join(root, 'public/icons.svg')]);
+        expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(false);
+        expect(fs.existsSync(path.join(root, 'public/sprite.svg'))).toBe(true);
+      }, TEST_TIMEOUT);
+
+      it('does not remove a previous entry that the build produces', async() => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const first = await build(root, iconsConfig);
+        const result = await build(root, iconsConfig, first.files);
+
+        expect(result.removed).toStrictEqual([]);
+        expect(fs.existsSync(path.join(root, 'public/icons.svg'))).toBe(true);
+      }, TEST_TIMEOUT);
+    });
+
+    describe('manifest file times (C19.13)', () => {
+      it('does not rewrite an unchanged manifest', async() => {
+        expect.hasAssertions();
+
+        const root = createRoot();
+        const cacheDir = createTemporaryDirectory();
+        const { build } = createPlugin(options(iconsConfig), root, 'build', cacheDir);
+        await build();
+
+        const manifestFile = findManifest(cacheDir);
+        const past = new Date(Date.now() - 3_600_000);
+        fs.utimesSync(manifestFile, past, past);
+
+        // Read back: some file systems store a slightly different time than the one set
+        const before = fs.statSync(manifestFile).mtimeMs;
+        await build();
+
+        expect(fs.statSync(manifestFile).mtimeMs).toBe(before);
+      }, TEST_TIMEOUT);
+    });
   });
 
   describe('package export', () => {

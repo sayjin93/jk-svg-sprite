@@ -224,7 +224,7 @@ With `--watch` the CLI builds once and then rebuilds whenever something changes 
 jk-svg-sprite --watch --symbol --dest=out 'assets/**/*.svg'
 ```
 
-Each build starts from scratch, so added, changed and deleted files are all picked up. A failed build is reported and the CLI keeps watching. The output directory may lie inside a watched directory: the files a build writes do not start another build. Shapes that are skipped, for example because of invalid SVG, are only reported when logging is on (`--log=info`).
+Each build starts from scratch, so added, changed and deleted files are all picked up. A failed build is reported and the CLI keeps watching. The output directory may lie inside a watched directory: the files a build writes do not start another build. A shape that is skipped, for example because of invalid SVG, is reported on the error output, and the build line says how many were skipped: `Built 1 file(s), skipped 1 shape(s)`. No `--log` option is needed for this.
 
 Watching relies on the file system notifications of the operating system. They can be missing on network drives and in some virtual machines and containers.
 

@@ -7,6 +7,9 @@
  * B7. An invalid SVG file does not end the process
  * B8. A pattern whose directory does not exist is reported and the other one is still watched
  * B9. The process ends when it is killed
+ * B10. Skipped shapes: with --watch and no --log the reason is printed to stderr as `[ERROR]` and the build line
+ *      gets a `, skipped <n> shape(s)` suffix (also with --log=<level>, which prints its own lines); an invalid
+ *      file matched by two patterns counts once; without --watch nothing is printed
  *
  * The tests wait for output lines or for file contents (polling with a generous timeout) and never use a fixed
  * sleep as the pass condition, except for the quiet periods that criterion B6 asks for.
@@ -24,7 +27,14 @@ const binPath = path.join(repoRoot, 'bin/jk-svg-sprite.js');
 const fixtureDir = path.join(paths.fixtures, 'svg/single');
 const initialNames = ['weather-clear.svg', 'weather-snow.svg', 'weather-storm.svg'];
 
-const BUILT = /^\[\d\d:\d\d:\d\d\] Built \d+ file\(s\)$/u;
+// A build line, with the suffix a build that skipped shapes gets
+const BUILT = /^\[\d\d:\d\d:\d\d\] Built \d+ file\(s\)(?:, skipped \d+ shape\(s\))?$/u;
+// A build line of a build that skipped nothing
+const BUILT_PLAIN = /^\[\d\d:\d\d:\d\d\] Built \d+ file\(s\)$/u;
+const BUILT_SKIPPED_ONE = /^\[\d\d:\d\d:\d\d\] Built \d+ file\(s\), skipped 1 shape\(s\)$/u;
+const ERROR_SKIPPING = /^\[\d\d:\d\d:\d\d\] \[ERROR\] Skipping "broken\.svg" \(.+\)$/u;
+// eslint-disable-next-line no-control-regex
+const ANSI = /\u001B\[[\d;]*m/gu;
 const WATCHING = /^Watching .* for changes \(Ctrl\+C to stop\)$/u;
 const WAIT_TIMEOUT = 20_000;
 const TEST_TIMEOUT = 60_000;
@@ -104,6 +114,8 @@ const quiet = ms => new Promise(resolve => {
  */
 class LineBuffer {
   lines = [];
+  /** Everything received, as it was received */
+  raw = '';
   #rest = '';
 
   /**
@@ -112,6 +124,7 @@ class LineBuffer {
   constructor(stream) {
     stream.setEncoding('utf8');
     stream.on('data', chunk => {
+      this.raw += chunk;
       this.#rest += chunk;
       const parts = this.#rest.split('\n');
       this.#rest = parts.pop();
@@ -141,7 +154,7 @@ class LineBuffer {
  *
  * @param {Array<string>} args  Arguments
  * @param {string} cwd          Working directory
- * @returns {{child: import('node:child_process').ChildProcess, out: LineBuffer, err: LineBuffer, exited: Promise<void>, output: () => string}} Process
+ * @returns {{child: import('node:child_process').ChildProcess, out: LineBuffer, err: LineBuffer, exited: Promise<void>, closed: Promise<void>, output: () => string}} Process
  */
 const start = (args, cwd) => {
   const child = spawn(process.execPath, [binPath, ...args], {
@@ -160,6 +173,16 @@ const start = (args, cwd) => {
     });
   });
 
+  // Resolves once the process ended and its streams are drained
+  const closed = new Promise(resolve => {
+    child.once('close', () => {
+      resolve();
+    });
+    child.once('error', () => {
+      resolve();
+    });
+  });
+
   started.push({ child, exited });
 
   return {
@@ -167,6 +190,7 @@ const start = (args, cwd) => {
     out,
     err,
     exited,
+    closed,
     output: () => `stdout:\n${out.lines.join('\n')}\nstderr:\n${err.lines.join('\n')}`
   };
 };
@@ -226,10 +250,11 @@ const countSymbols = file => {
  * @param {object} workspace    Workspace
  * @param {string} [dest]       Value of --symbol-dest, relative to the working directory
  * @param {Array<string>} [patterns] Input patterns, relative to the working directory
+ * @param {Array<string>} [extraArgs] Further arguments (e.g. `--log=info`)
  * @returns {Promise<object>}   Process and sprite path
  */
-const startWatching = async(workspace, dest = 'out', patterns = ['in/*.svg']) => {
-  const proc = start(['--watch', '--symbol', '--symbol-dest', dest, ...patterns], workspace.cwd);
+const startWatching = async(workspace, dest = 'out', patterns = ['in/*.svg'], extraArgs = []) => {
+  const proc = start(['--watch', ...extraArgs, '--symbol', '--symbol-dest', dest, ...patterns], workspace.cwd);
   const sprite = path.join(workspace.cwd, dest, 'svg/sprite.symbol.svg');
 
   await waitFor(() => proc.out.matching(WATCHING).length > 0, 'the "Watching" line', WAIT_TIMEOUT, proc.output);
@@ -244,7 +269,7 @@ describe('watch mode of the command line tool', () => {
     const workspace = createWorkspace();
     const { out, sprite, output } = await startWatching(workspace);
 
-    const builtIndex = out.lines.findIndex(line => BUILT.test(line));
+    const builtIndex = out.lines.findIndex(line => BUILT_PLAIN.test(line));
     const watchingIndex = out.lines.findIndex(line => WATCHING.test(line));
 
     expect(builtIndex, output()).toBeGreaterThanOrEqual(0);
@@ -376,6 +401,94 @@ describe('watch mode of the command line tool', () => {
       await waitFor(() => out.matching(BUILT, mark).length > 0, 'a new "Built" line', WAIT_TIMEOUT, output);
 
       expect(child.exitCode).toBeNull();
+    }, TEST_TIMEOUT);
+  });
+
+  describe('skipped shapes (B10)', () => {
+    const readFixture = name => fs.readFileSync(path.join(fixtureDir, name), 'utf8');
+
+    it('prints the reason to stderr and counts the skipped shape, without --log (B10)', async() => {
+      expect.hasAssertions();
+
+      const workspace = createWorkspace();
+      const { child, out, err, sprite, output } = await startWatching(workspace);
+      const mark = out.mark;
+      const errMark = err.mark;
+
+      workspace.put('broken.svg', '<svg><this is not xml');
+      await waitFor(() => err.matching(ERROR_SKIPPING, errMark).length > 0, 'the "[ERROR] Skipping" line on stderr', WAIT_TIMEOUT, output);
+      await waitFor(() => out.matching(BUILT_SKIPPED_ONE, mark).length > 0, 'a build line with ", skipped 1 shape(s)"', WAIT_TIMEOUT, output);
+
+      expect(out.matching(/Built 1 file\(s\), skipped 1 shape\(s\)$/u, mark), output()).not.toHaveLength(0);
+      expect(out.matching(/\[ERROR\]/u, mark), output()).toStrictEqual([]);
+
+      // Replacing the file with a valid one: nothing is skipped any more, so the line has no suffix
+      const markAfterInvalid = out.mark;
+      workspace.put('broken.svg', readFixture('weather-overcast.svg'));
+      await waitFor(() => out.matching(BUILT, markAfterInvalid).length > 0, 'a "Built" line after the valid file', WAIT_TIMEOUT, output);
+      await waitFor(() => countSymbols(sprite) === 4, 'four symbols in the sprite', WAIT_TIMEOUT, output);
+
+      const lines = out.matching(BUILT, markAfterInvalid);
+
+      expect(lines.length, output()).toBeGreaterThan(0);
+      expect(lines.filter(line => BUILT_PLAIN.test(line)), output()).toHaveLength(lines.length);
+      expect(lines.some(line => /Built 1 file\(s\)$/u.test(line)), output()).toBe(true);
+      expect(child.exitCode).toBeNull();
+    }, TEST_TIMEOUT);
+
+    it('leaves the logging to the built-in logger with --log=info, and still counts the shape (B10)', async() => {
+      expect.hasAssertions();
+
+      const workspace = createWorkspace();
+      const { out, err, output } = await startWatching(workspace, 'out', ['in/*.svg'], ['--log=info']);
+      const mark = out.mark;
+      const errMark = err.mark;
+      const plain = line => line.replaceAll(ANSI, '');
+
+      workspace.put('broken.svg', '<svg><this is not xml');
+      await waitFor(() => err.lines.slice(errMark).some(line => plain(line).includes('error: Skipping "broken.svg"')), 'the built-in logger line on stderr', WAIT_TIMEOUT, output);
+      await waitFor(() => out.matching(BUILT_SKIPPED_ONE, mark).length > 0, 'a build line with ", skipped 1 shape(s)"', WAIT_TIMEOUT, output);
+
+      expect(err.lines.some(line => plain(line).includes('[ERROR] Skipping')), output()).toBe(false);
+      expect(out.lines.some(line => plain(line).includes('[ERROR] Skipping')), output()).toBe(false);
+    }, TEST_TIMEOUT);
+
+    it('counts an invalid file that two patterns match once (B10)', async() => {
+      expect.hasAssertions();
+
+      const workspace = createWorkspace();
+      const { out, err, output } = await startWatching(workspace, 'out', ['in/*.svg', 'in/b*.svg']);
+      const mark = out.mark;
+      const errMark = err.mark;
+
+      workspace.put('broken.svg', '<svg><this is not xml');
+      await waitFor(() => err.matching(ERROR_SKIPPING, errMark).length > 0, 'the "[ERROR] Skipping" line on stderr', WAIT_TIMEOUT, output);
+      await waitFor(() => out.matching(/skipped \d+ shape\(s\)$/u, mark).length > 0, 'a build line with a skipped suffix', WAIT_TIMEOUT, output);
+
+      expect(out.matching(BUILT_SKIPPED_ONE, mark), output()).not.toHaveLength(0);
+      expect(out.matching(/skipped (?!1 shape\(s\)$)\d+ shape\(s\)$/u, mark), output()).toStrictEqual([]);
+    }, TEST_TIMEOUT);
+
+    it('prints nothing without --watch, and exits with 0 (B10)', async() => {
+      expect.hasAssertions();
+
+      const workspace = createWorkspace();
+      fs.writeFileSync(path.join(workspace.input, 'broken.svg'), '<svg><this is not xml');
+
+      const { child, out, err, closed } = start(['--symbol', '--symbol-dest', 'out', 'in/*.svg'], workspace.cwd);
+      await Promise.race([
+        closed,
+        new Promise((_resolve, reject) => {
+          setTimeout(() => {
+            reject(new Error('Timed out waiting for the process to end'));
+          }, WAIT_TIMEOUT);
+        })
+      ]);
+
+      expect(child.exitCode).toBe(0);
+      expect(err.raw).toBe('');
+      expect(out.raw).toBe('');
+      expect(fs.existsSync(path.join(workspace.cwd, 'out/svg/sprite.symbol.svg'))).toBe(true);
     }, TEST_TIMEOUT);
   });
 
