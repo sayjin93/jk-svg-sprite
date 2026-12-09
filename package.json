@@ -79,7 +79,7 @@
     "mustache": "^4.2.0",
     "svgo": "^4.1.0",
     "vinyl": "^3.0.1",
-    "yargs": "^18.2.0"
+    "yargs": "^18.2.1"
   },
   "peerDependencies": {
     "vite": ">=5"
@@ -99,7 +99,7 @@
     "pixelmatch": "^8.0.0",
     "playwright-chromium": "^1.65.2",
     "pngjs": "^7.0.0",
-    "sass": "^1.108.2",
+    "sass": "^1.109.0",
     "stylus": "^0.64.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"

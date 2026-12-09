@@ -401,6 +401,9 @@ describe('vite plugin', () => {
         fs.utimesSync(output, past, past);
       }
 
+      // Read back: some file systems store a slightly different time than the one set
+      const before = outputs.map(output => fs.statSync(output).mtimeMs);
+
       const globSpy = vi.spyOn(fs, 'globSync');
       // Touch: new modification time, same content
       const now = new Date();
@@ -413,7 +416,7 @@ describe('vite plugin', () => {
       expect(globSpy).toHaveBeenCalledTimes(1);
       expect(sent).toStrictEqual([]);
       expect(logger.errors).toStrictEqual([]);
-      expect(outputs.map(output => fs.statSync(output).mtimeMs)).toStrictEqual([past.getTime(), past.getTime()]);
+      expect(outputs.map(output => fs.statSync(output).mtimeMs)).toStrictEqual(before);
     }, TEST_TIMEOUT);
   });
 
