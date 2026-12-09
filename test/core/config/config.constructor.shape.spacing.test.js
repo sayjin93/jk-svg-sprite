@@ -16,7 +16,9 @@ describe('testing SVGSpriterConfig shape.spacing', () => {
     const TEST_SPACING = { TEST_1: 1, TEST_2: 2 };
     const config = new SVGSpriterConfig({ shape: { spacing: TEST_SPACING } });
 
-    expect(config.shape.spacing).toBe(TEST_SPACING);
+    expect(config.shape.spacing).toStrictEqual(expect.objectContaining({ TEST_1: 1, TEST_2: 2 }));
+    expect(config.shape.spacing).not.toBe(TEST_SPACING);
+    expect(TEST_SPACING).toStrictEqual({ TEST_1: 1, TEST_2: 2 });
   });
 
   it('should set default object if passed falsy value', () => {

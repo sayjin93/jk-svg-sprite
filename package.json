@@ -40,6 +40,10 @@
       "types": "./lib/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./vite": {
+      "types": "./lib/vite.d.ts",
+      "default": "./lib/vite.js"
+    },
     "./package.json": "./package.json"
   },
   "main": "./lib/index.js",
@@ -76,6 +80,14 @@
     "svgo": "^4.1.0",
     "vinyl": "^3.0.1",
     "yargs": "^18.2.0"
+  },
+  "peerDependencies": {
+    "vite": ">=5"
+  },
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -590,7 +590,12 @@ export interface SVGShape {
   meta: ShapeMeta;
   /** Alignment as `[template, value]` pairs; a single value after `distribute()`. */
   align: Array<[template: string, value: number]> | number;
-  /** Parsed SVG document. */
+  /**
+   * Parsed SVG document. Custom transforms may edit it in place; `svg.current` is refreshed
+   * from it after each custom transform. Edits made after the transforms have finished can be
+   * lost, and the root `width`, `height` and `viewBox` should be changed with `setDimensions()`
+   * and `setViewbox()`.
+   */
   dom: Document;
   /** Width in pixels, or `false` if unknown. */
   width: number | false;

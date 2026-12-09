@@ -10,6 +10,7 @@
  * A7. states and displaced copies are listed the way the mode's data lists them
  * A8. the module type-checks, and the type rejects a wrong ID (needs the local TypeScript)
  * A10. `--<mode>-render-ts` of the command line tool
+ * D9-D11. `tsIdsName` and `tsTypeName` must be valid identifiers if the ts format is rendered
  */
 
 import { execFile, execFileSync } from 'node:child_process';
@@ -685,4 +686,135 @@ describe('A10: command line', () => {
 
     expect(listFiles(dest).filter(file => file.endsWith('.ts'))).toStrictEqual(['symbol/types/ids.ts']);
   }, 60_000);
+});
+
+describe('D9: invalid tsIdsName and tsTypeName', () => {
+  const GENERAL_MESSAGE = (name, description) => `variables.${name} must be a valid TypeScript identifier, got ${description}`;
+
+  /**
+   * @param {object} config   Spriter config
+   * @returns {SVGSpriter}    Spriter with the two shapes added
+   */
+  const createSpriter = config => {
+    const spriter = new SVGSpriter({ log: false, dest: path.join(paths.tmp, 'render-ts-virtual'), ...config });
+
+    addFixtureFiles(spriter, TWO, cwdSingle);
+
+    return spriter;
+  };
+
+  const TS_MODE = { symbol: { render: { ts: true } } };
+
+  it('rejects compileAsync() for a tsIdsName that is no identifier', async() => {
+    expect.hasAssertions();
+
+    await expect(compile({ variables: { tsIdsName: 'my-ids' }, mode: TS_MODE })).rejects.toThrow(GENERAL_MESSAGE('tsIdsName', '"my-ids"'));
+    await expect(compile({ variables: { tsIdsName: 'my-ids' }, mode: TS_MODE })).rejects.toHaveProperty('message', GENERAL_MESSAGE('tsIdsName', '"my-ids"'));
+  });
+
+  it('calls compile() back with the error, and does not throw', async() => {
+    expect.hasAssertions();
+
+    const spriter = createSpriter({ variables: { tsIdsName: 'my-ids' }, mode: TS_MODE });
+    const called = new Promise(resolve => {
+      expect(() => spriter.compile((...args) => resolve(args))).not.toThrow();
+    });
+    const [error] = await called;
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe(GENERAL_MESSAGE('tsIdsName', '"my-ids"'));
+  });
+
+  it.each([
+    ['a reserved word', 'class', '"class"'],
+    ['a string with a statement behind it', '1Type; alert(1)', '"1Type; alert(1)"'],
+    ['a number', 42, '42'],
+    ['an object', { name: 'x' }, 'an object'],
+    ['a function', () => 'x', 'a function']
+  ])('rejects tsTypeName that is %s', async(_description, value, described) => {
+    expect.hasAssertions();
+
+    await expect(compile({ variables: { tsTypeName: value }, mode: TS_MODE })).rejects.toHaveProperty('message', GENERAL_MESSAGE('tsTypeName', described));
+  });
+
+  it.each([
+    ['a reserved word', 'class', '"class"'],
+    ['a name starting with a digit', '1Type', '"1Type"'],
+    ['a number', 42, '42'],
+    ['an object', { name: 'x' }, 'an object'],
+    ['a function', () => 'x', 'a function']
+  ])('rejects tsIdsName that is %s', async(_description, value, described) => {
+    expect.hasAssertions();
+
+    await expect(compile({ variables: { tsIdsName: value }, mode: TS_MODE })).rejects.toHaveProperty('message', GENERAL_MESSAGE('tsIdsName', described));
+  });
+
+  it('validates the variables of the mode, too', async() => {
+    expect.hasAssertions();
+
+    await expect(compile({ mode: { symbol: { variables: { tsIdsName: 'my-ids' }, render: { ts: true } } } })).rejects.toHaveProperty('message', GENERAL_MESSAGE('tsIdsName', '"my-ids"'));
+    await expect(compile({ mode: { css: { variables: { tsTypeName: 'class' }, render: { ts: true } } } })).rejects.toHaveProperty('message', GENERAL_MESSAGE('tsTypeName', '"class"'));
+  });
+
+  it('lets the valid mode variable win over an invalid global one', async() => {
+    expect.hasAssertions();
+
+    const { result } = await compile({ variables: { tsIdsName: 'my-ids' }, mode: { symbol: { variables: { tsIdsName: 'ICONS' }, render: { ts: true } } } });
+
+    expect(text(result.symbol.ts)).toContain('export const ICONS = [');
+  });
+});
+
+describe('D10: valid and empty tsIdsName and tsTypeName', () => {
+  it.each([
+    ['an empty string', ''],
+    ['null', null],
+    ['undefined', undefined]
+  ])('fall back to the default names for %s', async(_description, value) => {
+    expect.hasAssertions();
+
+    const { result } = await compile({ variables: { tsIdsName: value, tsTypeName: value }, mode: { symbol: { render: { ts: true } } } });
+
+    expect(text(result.symbol.ts)).toBe(TWO_SHAPES_TEXT);
+  });
+
+  it.each(['a_b$c', 'T1', 'ñandú'])('accept %s and export under that name', async name => {
+    expect.hasAssertions();
+
+    const ids = ['"weather-clear"', '"weather-snow"'];
+
+    const asIds = (await compile({ variables: { tsIdsName: name }, mode: { symbol: { render: { ts: true } } } })).result.symbol.ts;
+    const asType = (await compile({ variables: { tsTypeName: name }, mode: { symbol: { render: { ts: true } } } })).result.symbol.ts;
+
+    expect(text(asIds)).toBe(moduleText(ids, name, 'SpriteId'));
+    expect(text(asIds)).toContain(`export const ${name} = [`);
+    expect(text(asType)).toBe(moduleText(ids, 'spriteIds', name));
+    expect(text(asType)).toContain(`export type ${name} = `);
+  });
+});
+
+describe('D11: without the ts render format', () => {
+  it.each([
+    ['render.ts is false', { render: { ts: false } }],
+    ['there is no render config', {}],
+    ['only other formats are rendered', { render: { css: true } }]
+  ])('an invalid tsIdsName and tsTypeName do not cause an error if %s', async(_description, modeConfig) => {
+    expect.hasAssertions();
+
+    const { result } = await compile({
+      variables: { tsIdsName: 'my-ids', tsTypeName: 'class' },
+      mode: { symbol: modeConfig }
+    });
+
+    expect('ts' in result.symbol).toBe(false);
+    expect(result.symbol).toHaveProperty('sprite');
+  });
+
+  it('the invalid per-mode variables do not cause an error either', async() => {
+    expect.hasAssertions();
+
+    const { result } = await compile({ mode: { symbol: { variables: { tsIdsName: 'my-ids' } } } });
+
+    expect(result.symbol).toHaveProperty('sprite');
+  });
 });

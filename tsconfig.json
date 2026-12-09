@@ -9,5 +9,5 @@
     "skipLibCheck": false,
     "types": ["node"]
   },
-  "include": ["lib/index.d.ts", "test/types/**/*.ts"]
+  "include": ["lib/index.d.ts", "lib/vite.d.ts", "test/types/**/*.ts"]
 }

@@ -18,7 +18,9 @@ To use these icons as centered background images, you would need them to be cent
 
 * `<shape-ID-or-path>` has to be the **"local" file path part** or the final **shape ID / CSS class name** of a particular shape in your sprite. Use the `"*"` for a catch-all rule (needs to be quoted in the YAML file).
 * `<template-string-with-placeholder>` is a powerful feature that lets you **derive displaced copies** of your shapes. [See below](#creating-displaced-shape-copies) for an example. The string should contain the placeholder `"%s"` which gets replaced by the ID of the matched shape. If the placeholder cannot be found in the string, it will be used as the suffix for the shape ID.
-* `<positioning>` is a floating point value between `0` and `1`, expressing the relative placement of the shape on the secondary axis (0 - 100%).
+* `<positioning>` is a floating point value between `0` and `1`, expressing the relative placement of the shape on the secondary axis (0 - 100%). Values outside that range are limited to it.
+
+A shape can be named by its ID (`weather-clear`), by its file name with or without the extension (`weather-clear.svg`), or by its local path (`icons/weather-clear`). A file that cannot be read, is not valid YAML or holds something other than numbers as positioning values is reported with an error that starts with `shape.align "<path>":`.
 
 *jk-svg-sprite*'s default behavior can be expressed as follows:
 

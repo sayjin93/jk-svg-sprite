@@ -8,5 +8,5 @@ import { paths } from './constants.js';
  * @returns {Promise<void>}
  */
 export default async(pathName = paths.tmp) => {
-  await rm(pathName, { force: true, recursive: true });
+  await rm(pathName, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
 };

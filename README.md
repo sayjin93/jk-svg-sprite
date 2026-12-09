@@ -42,6 +42,7 @@ import SVGSpriter from 'jk-svg-sprite';
   * [Aligning and duplicating shapes](docs/shape-alignment.md)
   * [Tweaking and adding output formats](docs/templating.md)
 * [Command line usage](docs/command-line.md)
+* [Vite plugin](docs/vite.md)
 * [Known problems / To-do](#known-problems--to-do)
 * [Changelog](CHANGELOG.md)
 * [Legal](#legal)
@@ -434,7 +435,27 @@ For CSS sprites using a `"horizontal"` or `"vertical"` layout it is sometimes de
 jk-svg-sprite --css --css-render-css --css-example --dest=out assets/*.svg
 ```
 
-Please refer to the [CLI guide](docs/command-line.md) for further details.
+Add `--watch` to rebuild whenever an input file changes. Please refer to the [CLI guide](docs/command-line.md) for further details.
+
+
+## Vite plugin
+
+For projects built with [Vite](https://vite.dev/), `jk-svg-sprite/vite` compiles the sprites on build start and rebuilds them when an SVG file changes in the dev server:
+
+```js
+import svgSprite from 'jk-svg-sprite/vite';
+
+export default {
+  plugins: [
+    svgSprite({
+      input: 'src/icons/*.svg',
+      config: { dest: 'public', mode: { symbol: true } }
+    })
+  ]
+};
+```
+
+Please refer to the [Vite plugin guide](docs/vite.md) for the options.
 
 
 ## Known problems / To-do

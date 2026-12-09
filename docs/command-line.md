@@ -15,6 +15,7 @@ Options:
   --help             Display this help information  [boolean]
   -D, --dest           Main output directory (base path)  [default: "."]
   -C, --config           Path to external JSON config file
+  --watch            Rebuild when the input files change  [boolean] [default: false]
   -l, --log            Logging verbosity ("info", "verbose" or "debug")
   --shape-id-separator       Separator for traversing a directory structure into a shape ID  [default: "--"]
   --shape-id-generator       ID generation callback [via CLI only template strings]  [default: "%s"]
@@ -30,10 +31,12 @@ Options:
   -a, --shape-align        Path to YAML file with alignment information
   --ims, --shape-dest      Path to output directory for intermediate SVG files
   --shape-transform        Comma-separated list of predefined transformers (see docs)  [default: "svgo"]
+  --shape-transform-timeout  Time in milliseconds a single transform may take to call back (0 disables)  [default: 30000]
   --shape-transform-*      External JSON config files for named transformers
   --svg-xmldecl          Whether to include an XML declaration in SVG files  [boolean] [default: true]
   --svg-doctype          Whether to include a doctype declaration in SVG files  [boolean] [default: true]
   --svg-namespace-ids      Whether to apply ID namespacing to the sprite  [boolean] [default: true]
+  --svg-namespace-prefix     What, if any, prefix to apply to the automatically generated id  [default: ""]
   --svg-namespace-classnames   Whether to apply CSS class namespacing to the sprite  [boolean] [default: true]
   --svg-dimattrs         Whether to add width and height attributes to the sprite  [boolean] [default: true]
   --svg-rootattrs        Custom root attributes for the outermost <svg> element (external JSON file)
@@ -157,7 +160,7 @@ Options:
   --si, --symbol-inline      Create sprite variant suitable for inline embedding  [boolean] [default: false]
   --sx, --symbol-example     Whether to render an example HTML document  [boolean] [default: false]
   --symbol-example-template    HTML document Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/symbol/sprite.html"]
-  --symbol-example-dest      HTML document destination (relative to the --css-dest)  [default: "sprite.symbol.html"]
+  --symbol-example-dest      HTML document destination (relative to the --symbol-dest)  [default: "sprite.symbol.html"]
 
   -S, --stack          Activates the «stack» mode  [boolean] [default: false]
   --stack-dest           Mode specific output directory  [default: "stack"]
@@ -165,6 +168,7 @@ Options:
   --stack-dimensions       CSS selector suffix for shape dimension rules ("" for inline)  [default: "-dims"]
   --Ss, --stack-sprite       Sprite path and filename (relative to --stack-dest)  [default: "svg/sprite.stack.svg"]
   --stack-bust           Enable cache busting  [boolean] [default: false]
+  --stack-rootviewbox      Add viewBox attribute to root svg automatically  [boolean] [default: true]
   --Scss, --stack-render-css   Whether to render a CSS stylesheet  [boolean] [default: false]
   --stack-render-css-template  CSS stylesheet Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/common/sprite.css"]
   --stack-render-css-dest    CSS stylesheet destination (relative to the --stack-dest)  [default: "sprite.css"]
@@ -185,7 +189,7 @@ Options:
   --stack-render-*-dest      Custom output destination (relative to the --stack-dest)
   --Sx, --stack-example      Whether to render an example HTML document  [boolean] [default: false]
   --stack-example-template     HTML document Mustache template (relative to jk-svg-sprite basedir)  [default: "tmpl/stack/sprite.html"]
-  --stack-example-dest       HTML document destination (relative to the --css-dest)  [default: "sprite.stack.html"]
+  --stack-example-dest       HTML document destination (relative to the --stack-dest)  [default: "sprite.stack.html"]
 
   --variables          Path to external JSON file with Mustache variable definitions
 ```
@@ -211,6 +215,18 @@ Using config file (config.json in project base path) instead of command-line opt
 ```bash
 jk-svg-sprite --config config.json assets/*.svg
 ```
+
+### Watching for changes
+
+With `--watch` the CLI builds once and then rebuilds whenever something changes in the directories of the input patterns. For `'assets/**/*.svg'` that is `assets` with all its subdirectories. Stop it with <kbd>Ctrl</kbd>+<kbd>C</kbd>.
+
+```bash
+jk-svg-sprite --watch --symbol --dest=out 'assets/**/*.svg'
+```
+
+Each build starts from scratch, so added, changed and deleted files are all picked up. A failed build is reported and the CLI keeps watching. The output directory may lie inside a watched directory: the files a build writes do not start another build. Shapes that are skipped, for example because of invalid SVG, are only reported when logging is on (`--log=info`).
+
+Watching relies on the file system notifications of the operating system. They can be missing on network drives and in some virtual machines and containers.
 
 ### Advanced globbing
 

@@ -2,6 +2,57 @@
 
 All notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Added
+
+* A Vite plugin, imported from `jk-svg-sprite/vite`. It compiles the sprites when a build or the
+  dev server starts, rebuilds them when an SVG file is added, changed or deleted, and reloads the
+  page. See the [Vite plugin guide](docs/vite.md).
+* `--watch` for the command line: build once, then rebuild whenever something changes in the
+  directories of the input patterns.
+* `--shape-transform-timeout` for the command line, the counterpart of `shape.transformTimeout`.
+* Keys in `shape.align` and `shape.meta` files can name a shape by its local path without the
+  extension, such as `icons/home`, in addition to the shape ID and the file name.
+
+### Changed
+
+* «css» and «view» sprites with a `"horizontal"` or `"vertical"` layout now have a whole number
+  as their second dimension as well, like the first one and like the other layouts. A sprite
+  whose widest shape is 166.67 wide is now 167 wide. Shapes that are aligned within that
+  dimension move by less than one pixel as a result (a centred shape from `59.33` to `59.5`),
+  in the sprite and in the stylesheets alike.
+* `tsIdsName` and `tsTypeName` are checked when the `ts` format is rendered. A value that is not
+  a valid TypeScript identifier, or is a reserved word, fails the compilation with an error
+  instead of producing a broken file.
+* Problems with a `shape.align` or `shape.meta` file are reported with an error that starts
+  with the option and the path, such as `shape.align "align.yaml": …`. This covers a missing
+  file, invalid YAML, a file that holds a list, and positioning values that are not numbers. A
+  file with nothing but comments now counts as empty.
+
+### Fixed
+
+* A `shape.align` file with a key that ends in `.svg` or contains a directory no longer crashes
+  with `TypeError: Cannot set properties of undefined`. A meta data file passed as `shape.align`
+  by mistake is reported as such.
+* The configuration object passed to the spriter is no longer modified. Creating two spriters
+  from the same object used to give the second one no padding, and `compile(config)` wrote the
+  mode name into the caller's objects.
+* `position.absolute.xy` in the templating data matches `position.absolute.x` and `.y` for shapes
+  that are aligned within the sprite. It used to keep the unaligned position.
+* `url()` references are only renamed where they are real URLs. Text inside CSS comments and
+  strings, and look-alikes such as `url (#a)` with a space, are left alone.
+* A `<![CDATA[ … ]]>` section in a `<style>` element stays a CDATA section when IDs or class
+  names are namespaced. It used to be turned into escaped text (`&gt;` for `>`).
+* Edits a custom transformation makes on `shape.dom` are no longer undone by a later
+  transformation that works on `shape.svg.current`.
+* The `Skipping "…"` log line stays on one line when the error message has several. The full
+  message follows at the verbose level.
+* The descriptions of `--symbol-example-dest` and `--stack-example-dest` name the right base
+  directory. `--svg-namespace-prefix` and `--stack-rootviewbox` are listed in the command line
+  guide.
+* Two test runs at the same time no longer delete each other's temporary files.
+
 ## 1.5.2 — 2026-12-07
 
 ### Fixed

@@ -221,6 +221,8 @@ To use a custom callback for transforming a shape's SVG, pass a function with th
 
 The transformation name (`"custom"` in this case) is of no significance. Call `callback(error)` with an error to skip the shape and log the error, or `callback(false)` to drop the shape without reporting an error; in both cases the remaining transformations are not run for it. A transformation that throws, or returns a promise that rejects, is treated like one calling back with that error. A transformation must always call `callback` exactly once, also when it is an `async` function. If it has not called back within `shape.transformTimeout` milliseconds (default `30000`; `0` disables the timeout), the shape is skipped with an error, so a forgotten callback cannot stall the compilation forever. The time is counted per transformation, from the moment it returns. Please see `lib/core/shape.js` to learn about what you can do with the shape object.
 
+A transformation can change the shape in two ways: replace the source with `shape.setSVG(svg)`, or edit the parsed document `shape.dom` in place. After each custom transformation `shape.svg.current` is brought up to date with the document, so the next transformation sees the edits either way. Two limits apply to edits made directly on `shape.dom`. The size of the shape is read when the source is parsed, so change `width`, `height` and `viewBox` with `shape.setDimensions()` and `shape.setViewbox()` (or with `shape.setSVG()`), not by editing those attributes. And the document is final once the transformations have finished: later edits, for example from a `shape.sort` callback, can be lost when the shape is rebuilt for namespacing.
+
 
 #### Miscellaneous shape options
 
@@ -503,7 +505,7 @@ export type SpriteId = (typeof spriteIds)[number];
 
 The module lists the shapes of that mode's sprite, sorted by ID. A shape state such as `weather-clear~hover` has its own entry. [Displaced copies](shape-alignment.md#creating-displaced-shape-copies) are listed only where the sprite contains them, which is in «css» and «view» sprites with a `"horizontal"` or `"vertical"` layout.
 
-Two [templating variables](#custom-templating-variables), set globally or in a mode's own `variables`, rename the exports. They must be valid TypeScript identifiers; the values are not checked.
+Two [templating variables](#custom-templating-variables), set globally or in a mode's own `variables`, rename the exports. They must be valid TypeScript identifiers and no reserved words such as `class`; any other value makes the compilation fail with an error that names the variable. An empty string selects the default name.
 
 Variable     | Default       | Description                |
 ------------ | ------------- | -------------------------- |

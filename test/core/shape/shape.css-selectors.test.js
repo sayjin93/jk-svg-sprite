@@ -172,6 +172,22 @@ describe('_replaceIdAndClassnameReferencesInCssSelectors(): selectors', () => {
   });
 });
 
+describe('_replaceIdAndClassnameReferencesInCssSelectors(): url() references', () => {
+  it('rewrites a url() reference to a substituted ID together with the selectors', () => {
+    expect.hasAssertions();
+
+    expect(replace('.c{fill:url(#a)}')).toBe('.ns_c{fill:url(#ns_a)}');
+    expect(replace('.c{fill:url(#a)}', IDS, null)).toBe('.c{fill:url(#ns_a)}');
+    expect(replace('.c{fill:url(#a)}', null, CLASSES)).toBe('.ns_c{fill:url(#a)}');
+  });
+
+  it('keeps a url() reference to an ID that is not substituted', () => {
+    expect.hasAssertions();
+
+    expect(replace('.c{fill:url(#zzz)}')).toBe('.ns_c{fill:url(#zzz)}');
+  });
+});
+
 describe('_replaceIdAndClassnameReferencesInCssSelectors(): at-rules', () => {
   it.each([
     ['@media', '@media (min-width:1px){.c{x:y}}', '@media (min-width:1px){.ns_c{x:y}}'],
@@ -273,6 +289,7 @@ describe('_replaceIdAndClassnameReferencesInCssSelectors(): invalid CSS', () => 
     ['whitespace only', '   \n\t\r\n ', '   \n\t\r\n '],
     ['a stray closing brace', '}.c{x:y}', '}.c{x:y}'],
     ['a stray closing brace after a rule', '.c{x:y}}', '.ns_c{x:y}}'],
+    ['a stray closing brace: only the rule directly after it stays unrenamed', '} .c{x:y} .c{x:y}', '} .c{x:y} .ns_c{x:y}'],
     ['an unclosed rule', '.c{fill:red', '.ns_c{fill:red'],
     ['an unclosed rule with a nested rule', '.a{.c{x:y}', '.ns_a{.ns_c{x:y}'],
     ['an unterminated comment', '/* unterminated .c{}', '/* unterminated .c{}'],

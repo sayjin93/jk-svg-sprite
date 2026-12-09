@@ -201,6 +201,50 @@ describe('testing Queue', () => {
       });
     });
 
+    describe('with a multi-line error message', () => {
+      const TEST_FILE = new File({ path: '/base/sub/file.svg', base: '/base/' });
+      const RELATIVE_PATH = path.join('sub', 'file.svg');
+
+      beforeEach(() => {
+        spriter.error = vi.fn();
+        spriter.verbose = vi.fn();
+      });
+
+      it('should log the first line as the error and the whole message at verbose level', () => {
+        expect.hasAssertions();
+
+        const message = 'first line\nsecond line\n  third';
+
+        queue.active = 2;
+        queue.remove(new Error(message), TEST_SHAPE, TEST_FILE);
+
+        expect(spriter.error).toHaveBeenCalledTimes(1);
+        expect(spriter.error).toHaveBeenCalledWith('Skipping "%s" (%s)', RELATIVE_PATH, 'first line');
+        expect(spriter.verbose).toHaveBeenCalledTimes(1);
+        expect(spriter.verbose.mock.calls[0]).toContain(message);
+      });
+
+      it('should skip leading blank lines and split a CRLF message', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        queue.remove(new Error('\r\n\r\nreal first\r\nsecond'), TEST_SHAPE, TEST_FILE);
+
+        expect(spriter.error).toHaveBeenCalledWith('Skipping "%s" (%s)', RELATIVE_PATH, 'real first');
+      });
+
+      it('should log a single-line message once and without a verbose call', () => {
+        expect.hasAssertions();
+
+        queue.active = 2;
+        queue.remove(new Error('one line'), TEST_SHAPE, TEST_FILE);
+
+        expect(spriter.error).toHaveBeenCalledTimes(1);
+        expect(spriter.error).toHaveBeenCalledWith('Skipping "%s" (%s)', RELATIVE_PATH, 'one line');
+        expect(spriter.verbose).not.toHaveBeenCalled();
+      });
+    });
+
     describe('with SHAPE_DROPPED', () => {
       const TEST_FILE = new File({ path: '/base/sub/file.svg', base: '/base/' });
       const RELATIVE_PATH = path.join('sub', 'file.svg');

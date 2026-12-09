@@ -110,6 +110,78 @@ describe('_replaceIdAndClassnameReferences() on url() references', () => {
   });
 });
 
+describe('_replaceIdAndClassnameReferences() on stylesheets: only real url() tokens are rewritten', () => {
+  const IDS = { '#a': 'ns_a' };
+  const CLASSES = { '.x': 'ns_x' };
+
+  const run = (input, ids = IDS, classes = CLASSES) => new SVGShape(TEST_FILE, TEST_SPRITER)._replaceIdAndClassnameReferences(input, ids, classes, true);
+
+  it.each([
+    // Not tokens of a url() function: a comment, a string, an attribute value
+    ['a comment', '/* url(#a) */ .x{fill:red}', '/* url(#a) */ .ns_x{fill:red}'],
+    ['a double-quoted string', '.x{content:"url(#a)"}', '.ns_x{content:"url(#a)"}'],
+    ['a single-quoted string', '.x{content:\'url(#a)\'}', '.ns_x{content:\'url(#a)\'}'],
+    ['a quoted attribute selector value', '[data-x="url(#a)"]{fill:red}', '[data-x="url(#a)"]{fill:red}'],
+    ['a function name followed by whitespace', '.x{fill:url (#a)}', '.ns_x{fill:url (#a)}'],
+    // Rewritten: whatever the quoting, spacing and case
+    ['an unquoted reference', '.x{fill:url(#a)}', '.ns_x{fill:url(#ns_a)}'],
+    ['a quoted reference with spaces', '.x{fill:url( "#a" )}', '.ns_x{fill:url(#ns_a)}'],
+    ['an upper-case function name and a single-quoted reference', '.x{fill:URL(\'#a\')}', '.ns_x{fill:url(#ns_a)}'],
+    ['a url() in a nested rule (exactly one rewrite)', '.x{ .y{fill:url(#a)} }', '.ns_x{ .y{fill:url(#ns_a)} }'],
+    ['a url() in an at-rule prelude', '@import url(#a);', '@import url(#ns_a);'],
+    // Unknown IDs
+    ['an ID that is not substituted', '.x{fill:url(#b)}', '.ns_x{fill:url(#b)}']
+  ])('%s: %j', (_description, input, expected) => {
+    expect.hasAssertions();
+
+    expect(run(input)).toBe(expected);
+  });
+
+  it('should rewrite a nested url() exactly once', () => {
+    expect.hasAssertions();
+
+    expect(run('.x{ .y{fill:url(#a)} }').split('url(#ns_a)')).toHaveLength(2);
+    expect(run('.x{ .y{fill:url(#a)} }')).not.toContain('ns_ns_a');
+  });
+
+  it('should rewrite only the url() references if there are no class substitutions', () => {
+    expect.hasAssertions();
+
+    expect(run('.x{fill:url(#a)}', IDS, null)).toBe('.x{fill:url(#ns_a)}');
+  });
+
+  it('should rewrite only the selectors if there are no ID substitutions', () => {
+    expect.hasAssertions();
+
+    expect(run('.x{fill:url(#a)}', null, CLASSES)).toBe('.ns_x{fill:url(#a)}');
+  });
+
+  it('should not throw on an unterminated url()', () => {
+    expect.hasAssertions();
+
+    expect(() => run('.x{fill:url(#a')).not.toThrow();
+    expect(typeof run('.x{fill:url(#a')).toBe('string');
+  });
+});
+
+describe('_replaceIdAndClassnameReferences() on attribute values: url( must be a function name', () => {
+  const run = input => new SVGShape(TEST_FILE, TEST_SPRITER)._replaceIdAndClassnameReferences(input, { '#a': 'ns_a' }, {}, false);
+
+  it.each([
+    ['url(#a)', 'url(#ns_a)'],
+    ['url( "#a" )', 'url(#ns_a)'],
+    ['URL(#a)', 'url(#ns_a)'],
+    // Not a function call: kept
+    ['url (#a)', 'url (#a)'],
+    ['xurl(#a)', 'xurl(#a)'],
+    ['-x-url(#a)', '-x-url(#a)']
+  ])('%j => %j', (input, expected) => {
+    expect.hasAssertions();
+
+    expect(run(input)).toBe(expected);
+  });
+});
+
 /**
  * Compile one SVG with real namespacing (SVGO off), return the document of the symbol
  *
@@ -181,6 +253,18 @@ describe('url() references through real namespacing', () => {
 #a{fill:url("#a");stroke:url( "#nope" );filter:URL(#f);mask:url(__proto__)}</style>`);
 
     expect(dom.getElementsByTagName('style')[0].textContent).toBe('@import url("x.css");\n@font-face{src:url("f.woff2") format("woff2")}\n#aa{fill:url(#aa);stroke:url( "#nope" );filter:url(#af);mask:url(__proto__)}');
+  });
+
+  it('should rewrite only the real url() of a style attribute, not a url() in a string or a comment', async() => {
+    expect.hasAssertions();
+
+    const { dom } = await compile('<defs><linearGradient id="g"/></defs><rect id="r" style="fill:url(#g);content:\'url(#g)\'"/><rect id="r2" style="/* url(#g) */fill:red"/><rect id="r3" fill="url(#g)"/>');
+    const gradientId = [...dom.getElementsByTagName('linearGradient')][0].getAttribute('id');
+
+    expect(gradientId).not.toBe('g');
+    expect(byId(dom, 'ar').getAttribute('style')).toBe(`fill:url(#${gradientId});content:'url(#g)'`);
+    expect(byId(dom, 'ar2').getAttribute('style')).toBe('/* url(#g) */fill:red');
+    expect(byId(dom, 'ar3').getAttribute('fill')).toBe(`url(#${gradientId})`);
   });
 
   it('should rewrite href and xlink:href of known IDs, and leave names of Object.prototype alone', async() => {

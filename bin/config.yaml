@@ -8,6 +8,10 @@ config:
   description: Path to external JSON config file
   alias: C
 
+watch:
+  description: Rebuild when the input files change
+  default: false
+
 log:
   description: Logging verbosity ("info", "verbose" or "debug")
   alias: l
@@ -90,6 +94,11 @@ shape:
     description: Comma-separated list of predefined transformers (see docs)
     default: svgo
     map: shape.transform
+
+    timeout:
+      description: Time in milliseconds a single transform may take to call back (0 disables)
+      default: 30000
+      map: shape.transformTimeout
 
     "*":
       description: External JSON config files for named transformers
@@ -695,7 +704,7 @@ symbol:
       map: mode.symbol.example.template
 
     dest:
-      description: HTML document destination (relative to the --css-dest)
+      description: HTML document destination (relative to the --symbol-dest)
       default: sprite.symbol.html
       map: mode.symbol.example.dest
 
@@ -830,7 +839,7 @@ stack:
       map: mode.stack.example.template
 
     dest:
-      description: HTML document destination (relative to the --css-dest)
+      description: HTML document destination (relative to the --stack-dest)
       default: sprite.stack.html
       map: mode.stack.example.dest
 
