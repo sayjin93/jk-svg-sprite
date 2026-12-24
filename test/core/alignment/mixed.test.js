@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import mustache from 'mustache';
-import sass from 'sass';
+import * as sass from 'sass';
 import { globSync } from 'node:fs';
 import SVGSpriter from '../../../lib/index.js';
 import { addFixtureFiles } from '../../helpers/add-files.js';
@@ -129,7 +129,7 @@ describe(`svg-sprite: with mixed alignment and ${align.length} SVG files`, () =>
     it('creates a visually correct stylesheet resource', async() => {
       expect.hasAssertions();
 
-      const scssText = sass.renderSync({ file: path.join(tmpPath, 'view/sprite.mixed.scss') });
+      const scssText = sass.compile(path.join(tmpPath, 'view/sprite.mixed.scss'));
       await writeFile(path.join(tmpPath, 'view/sprite.mixed.scss.css'), scssText.css);
 
       data.css = '../sprite.mixed.scss.css';

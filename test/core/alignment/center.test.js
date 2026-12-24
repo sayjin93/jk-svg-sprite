@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import mustache from 'mustache';
-import sass from 'sass';
+import * as sass from 'sass';
 import { globSync } from 'node:fs';
 import SVGSpriter from '../../../lib/index.js';
 import { addFixtureFiles } from '../../helpers/add-files.js';
@@ -127,7 +127,7 @@ describe(`svg-sprite: with centered alignment and ${align.length} SVG files`, ()
     it('creates a visually correct stylesheet resource', async() => {
       expect.hasAssertions();
 
-      const scssText = sass.renderSync({ file: path.join(tmpPath, 'css/sprite.centered.scss') });
+      const scssText = sass.compile(path.join(tmpPath, 'css/sprite.centered.scss'));
 
       await writeFile(path.join(tmpPath, 'css/sprite.centered.scss.css'), scssText.css);
 

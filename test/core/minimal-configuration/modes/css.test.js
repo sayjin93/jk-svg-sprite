@@ -3,7 +3,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import mustache from 'mustache';
-import sass from 'sass';
+import * as sass from 'sass';
 import { constants as testConfigs } from '../../../helpers/test-configs.js';
 import SVGSpriter from '../../../../lib/index.js';
 import { addFixtureFiles } from '../../../helpers/add-files.js';
@@ -152,7 +152,7 @@ describe('testing minimal config', () => {
       it('Sass format', async() => {
         expect.hasAssertions();
 
-        const scssText = sass.renderSync({ file: path.join(tmpPath, `css/sprite${testConfig.namespace}.scss`) });
+        const scssText = sass.compile(path.join(tmpPath, `css/sprite${testConfig.namespace}.scss`));
         await writeFile(path.join(tmpPath, `css/sprite${testConfig.namespace}.scss.css`), scssText.css);
 
         data.css = `../sprite${testConfig.namespace}.scss.css`;

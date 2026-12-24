@@ -75,7 +75,7 @@
     "@types/vinyl": "^2.0.12",
     "@xmldom/xmldom": "^0.9.12",
     "css-tree": "^3.2.1",
-    "js-yaml": "^5.5.1",
+    "js-yaml": "^5.6.1",
     "mustache": "^4.2.0",
     "svgo": "^4.1.0",
     "vinyl": "^3.0.1",
@@ -93,15 +93,15 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.7",
     "@vitest/coverage-v8": "^5.1.2",
-    "eslint": "^10.16.0",
-    "globals": "^17.15.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1",
     "less": "^4.9.1",
     "pixelmatch": "^8.0.0",
-    "playwright-chromium": "^1.65.2",
+    "playwright-chromium": "^1.66.1",
     "pngjs": "^7.0.0",
     "sass": "^1.109.0",
     "stylus": "^0.64.0",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }
