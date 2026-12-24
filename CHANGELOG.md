@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.7.2 — 2026-12-24
+
+### Maintenance
+
+* Cleared the `npm audit` findings in this repository. `cross-spawn` 7.1.2 and
+  `probe-image-size` 7.5.0 are patched releases of development dependencies. `overrides` give
+  `stylus` `glob` 15, and `svgo` `css-what` 8.1 and `css-select` 7 (with `domutils` 4.1), because
+  the latest `stylus` and `svgo` still depend on the affected versions.
+* The overrides do not reach projects that install this package: there, `svgo` 4.1.0 keeps
+  resolving its own `css-what` and `domutils` until `svgo` updates them.
+* Updated the development lockfile: `vite` 8.4.6.
+
 ## 1.7.1 — 2026-12-24
 
 ### Maintenance
