@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## 1.7.1 — 2026-12-24
+
+### Maintenance
+
+* Updated dependencies: `js-yaml` 5.6.1.
+* Updated development dependencies: `eslint` 10.17.0, `globals` 17.15.1, `typescript` 7.1.2,
+  `playwright-chromium` 1.66.1. `sass` stays on 1.x, because Vite 8 only accepts `sass` 1 as a
+  peer dependency.
+* The tests compile Sass with `sass.compile()` instead of the legacy `renderSync()`, which is
+  removed in Sass 2.
+
 ## 1.7.0 — 2026-12-09
 
 ### Added
